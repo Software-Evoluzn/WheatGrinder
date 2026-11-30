@@ -113,6 +113,17 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
         throw new Error(res?.error || 'Could not send start command to machine');
       }
 
+      // Publish forwardButton via your backend /api/mqtt/publish endpoint
+      // Adjust extraPayload and subTopic if your backend/firmware expects specific fields
+
+
+     const forwordRes = await sendDeviceCommand(serial, 'forwordButton', {}, 'control');
+
+     if (!forwordRes?.success) {
+        console.warn('forwordButton MQTT publish failed:', forwordRes?.error);
+      }
+
+
       navigation.navigate('MillingControlScreen', {
         grain: grainId,              // id, used by SetGrindTexture / getGrainConfig
         grainName,                   // display name
@@ -120,7 +131,7 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
         textureValue: textureLevel,  // numeric level
         flowRate,                    // numeric flow rate (only set for "others")
         serialNumber: serial,
-        processState: 'START',       // machine is already running
+        waitForStart: true,       // machine is already running
       });
     } catch (e) {
       setSelectedOption(null);
@@ -130,20 +141,35 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
     }
   };
 
-  const handleSetTexture = () => {
-    if (sending) return;
-    setSelectedOption('texture');
+  const handleSetTexture = async () => {
+  if (sending) return;
+  setSelectedOption('texture');
+  setSending(true);
+
+  try {
+    const serial = await resolveSerialNumber(route);
+    const res = await sendDeviceCommand(serial, 'textureButtonFromStartPauseTextureScreen', {}, 'control');
+
+    if (!res?.success) {
+      throw new Error(res?.error || 'Could not send texture command to machine');
+    }
+
     navigation.navigate('SetGrindTexture', {
       grain: grainId,
       grainId,
       grainName,
       textureValue: textureLevel,
       flowRate,                      // keep flow rate so it isn't lost
-      serialNumber,
+      serialNumber: serial,
       fromMilling: false,
     });
-  };
-
+  } catch (e) {
+    setSelectedOption(null);
+    setErrorMsg(e.message);
+  } finally {
+    setSending(false);
+  }
+};
   const handleSetFlowRate = () => {
     if (sending) return;
 
@@ -170,10 +196,12 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
     <Screen background={colors.background}>
       <DeviceOfflineGuard navigation={navigation} serialNumber={serialNumber} />
 
+      {/* Person (profile) icon hidden: an empty `right` replaces MainHeader's default right-side content */}
       <MainHeader
         greeting="Machine Setup"
         title={grainName.toUpperCase()}
         onBack={handleBack}
+        right={<View />}
       />
 
       <View style={styles.body}>

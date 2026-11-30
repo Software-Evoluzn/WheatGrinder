@@ -17,6 +17,8 @@ import { getGrainConfig } from '../services/grainLevels';
 import { sendDeviceCommand } from '../services/deviceApi';
 import DeviceOfflineGuard from '../components/DeviceOfflineGuard';
 
+const FLOW_STEPS = [0, 25, 50, 75, 100];
+
 const HeaderMenu = () => {
   const [open, setOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -89,14 +91,16 @@ const SetFlowRate = ({ navigation, route }) => {
   const fromMilling = route?.params?.fromMilling;
   const processState = route?.params?.processState;
 
-  const minLimit = grainConfig?.minFlowRate ?? 10;
-  const maxLimit = grainConfig?.maxFlowRate ?? 100;
-  const defaultRate = grainConfig?.defaultFlowRate ?? 50;
-  const isTextureCustomized = route?.params?.isTextureCustomized;   // NEW
-  const initialRate = Number(route?.params?.flowRate ?? defaultRate);
-  const [flowRate, setFlowRate] = useState(
-    Math.min(maxLimit, Math.max(minLimit, initialRate))
-  );
+  const snapToAllowed = (val) =>
+    FLOW_STEPS.reduce((prev, curr) =>
+      Math.abs(curr - val) < Math.abs(prev - val) ? curr : prev
+    );
+
+  const defaultRate = snapToAllowed(Number(grainConfig?.defaultFlowRate ?? 50));
+  const isTextureCustomized = route?.params?.isTextureCustomized;
+  const initialRate = snapToAllowed(Number(route?.params?.flowRate ?? defaultRate));
+
+  const [flowRate, setFlowRate] = useState(initialRate);
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -104,8 +108,17 @@ const SetFlowRate = ({ navigation, route }) => {
     if (navigation?.goBack) navigation.goBack();
   };
 
-  const handleDecrease = () => setFlowRate((prev) => Math.max(minLimit, prev - 5));
-  const handleIncrease = () => setFlowRate((prev) => Math.min(maxLimit, prev + 5));
+  const currentIndex = FLOW_STEPS.indexOf(flowRate);
+  const canDecrease = currentIndex > 0;
+  const canIncrease = currentIndex < FLOW_STEPS.length - 1;
+
+  const handleDecrease = () => {
+    if (canDecrease) setFlowRate(FLOW_STEPS[currentIndex - 1]);
+  };
+
+  const handleIncrease = () => {
+    if (canIncrease) setFlowRate(FLOW_STEPS[currentIndex + 1]);
+  };
 
   const handleSet = async () => {
     console.log('🔵 SET button pressed in SetFlowRate | flowRate:', flowRate);
@@ -140,7 +153,7 @@ const SetFlowRate = ({ navigation, route }) => {
             serialNumber: serial,
             processState,
           },
-          merge: true,                                  // NEW
+          merge: true,
         });
       } else {
         navigation.navigate({
@@ -151,9 +164,9 @@ const SetFlowRate = ({ navigation, route }) => {
             texture: textureValue,
             flowRate,
             serialNumber: serial,
-            isTextureCustomized,                        // NEW: "Selected Texture" label sahi dikhega
+            isTextureCustomized,
           },
-          merge: true,                                  // NEW
+          merge: true,
         });
       }
     } catch (e) {
@@ -163,9 +176,6 @@ const SetFlowRate = ({ navigation, route }) => {
       setSending(false);
     }
   };
-
-  const segments = 10;
-  const active = Math.round(((flowRate - minLimit) / (maxLimit - minLimit)) * segments);
 
   return (
     <Screen background={colors.background}>
@@ -194,7 +204,7 @@ const SetFlowRate = ({ navigation, route }) => {
           <View style={styles.ringArc} />
           <View style={styles.valueCard}>
             <Text style={styles.valueLabel}>{flowRate}%</Text>
-            <Text style={styles.valueSub}>max {maxLimit}%</Text>
+            <Text style={styles.valueSub}>max 100%</Text>
           </View>
         </View>
 
@@ -202,20 +212,26 @@ const SetFlowRate = ({ navigation, route }) => {
           <IconButton
             name="minus"
             onPress={handleDecrease}
-            disabled={sending}
+            disabled={sending || !canDecrease}
             variant="ghost"
             size={24}
             accessibilityLabel="Decrease flow rate"
           />
           <View style={styles.segments}>
-            {Array.from({ length: segments }).map((_, i) => (
-              <View key={i} style={[styles.segment, i < active && styles.segmentActive]} />
+            {FLOW_STEPS.map((rate, i) => (
+              <Pressable
+                key={rate}
+                onPress={() => !sending && setFlowRate(rate)}
+                accessibilityRole="button"
+                accessibilityLabel={`Set flow rate to ${rate}%`}
+                style={[styles.segment, i <= currentIndex && styles.segmentActive]}
+              />
             ))}
           </View>
           <IconButton
             name="plus"
             onPress={handleIncrease}
-            disabled={sending}
+            disabled={sending || !canIncrease}
             variant="ghost"
             size={24}
             accessibilityLabel="Increase flow rate"
@@ -223,9 +239,9 @@ const SetFlowRate = ({ navigation, route }) => {
         </View>
 
         <View style={styles.scaleLabels}>
-          <Text style={styles.scaleText}>{minLimit}%</Text>
+          <Text style={styles.scaleText}>0%</Text>
           <Text style={styles.scaleText}>DEFAULT {defaultRate}%</Text>
-          <Text style={styles.scaleText}>{maxLimit}%</Text>
+          <Text style={styles.scaleText}>100%</Text>
         </View>
       </View>
 

@@ -1,12 +1,13 @@
 from flask import Blueprint, request, jsonify
-from mqtt_client import publish_message, subscribe_to_device
+from mqtt_client import publish_message, subscribe_to_device , start_screen_devices, START_FLAG_TTL
 
 mqtt_bp = Blueprint('mqtt_bp', __name__)
 
 
 ALLOWED_COMMANDS = {
     "selfCleaningProcess", "startGrinding", "pauseGrinding",
-    "previouseGrindingStart", "QRScanned",
+    "previouseGrindingStart", "QRScanned","forwordButton","backButton",
+    "textureButtonFromStartPauseTextureScreen",
     "wheat", "chanaDal", "rice", "ragi", "jowar",
     "bajra", "other", "masala", "fada",
 }
@@ -60,6 +61,10 @@ def handle_publish():
         return jsonify({"success": False, "error": error}), 400
 
     topic = f"{serial_number}/{sub_topic}"
+
+    if action == "startGrinding":
+        # Mark the device as in start screen state
+        start_screen_devices.pop(serial_number.lower(), None)
 
     subscribe_to_device(serial_number)
 

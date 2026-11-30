@@ -19,9 +19,14 @@ cleaning_progress_devices = {}  # { "softelf0c097": {"progress": 70, "timestamp"
 pause_screen_devices = {}
 grain_over_devices = {}
 
+ready_to_clean_devices={}
+start_screen_devices = {}
+
 PAUSE_FLAG_TTL = 60
 CLEANING_FLAG_TTL = 60
 GRAIN_OVER_FLAG_TTL = 60
+READY_TO_CLEAN_TTL=60
+START_FLAG_TTL = 60
 
 
 def update_device_status(serial_number, status):
@@ -99,19 +104,31 @@ def on_message(client, userdata, msg):
                 cleaning_percent = int(match.group(1))
 
         is_pause_screen = "pause button select screen" in payload_lower
+        is_start_screen = (
+    "start button select screen" in payload_lower
+    or "startgrinding msg recived" in payload_lower
+    or "startgrinding msg received" in payload_lower
+)
         is_grain_over = (
             "grain over" in payload_lower
             or "load more grain" in payload_lower
         )
 
+        # <-- YE ADD KAREIN
+        is_ready_to_clean = "press ready to initiate cleaning process" in payload_lower
+
         if is_pause_screen:
             status = "pause_screen"
+        elif is_start_screen:
+            status="start_screen"
         elif is_cleaning_done:
             status = "cleaning_done"
         elif cleaning_percent is not None:
             status = "cleaning_progress"
         elif is_grain_over:
             status = "grain_over"
+        elif is_ready_to_clean:
+            status = "ready_to_clean"
         else:
             status = message_text.lower()
 
@@ -150,6 +167,18 @@ def on_message(client, userdata, msg):
                 },
             )
 
+        if is_start_screen:
+            print(f"▶️ Emitting start_status_update for {device_id}")
+            start_screen_devices[sn_lower] = time.time()
+            socketio.emit(
+                "start_status_update",
+                {
+                    "serial_number": device_id,
+                    "status": "start_screen",
+                    "message": payload,
+             },
+        )
+  
         # Real-time cleaning percentage emit (10%, 20%, 30%... 100%)
         if cleaning_percent is not None:
             print(f"🧹 Emitting cleaning progress {cleaning_percent}% for {device_id}")
@@ -194,6 +223,20 @@ def on_message(client, userdata, msg):
                     "message": message_text,
                 },
             )
+
+        if is_ready_to_clean:
+            print(f"🧼 Emitting ready_to_clean_update for {device_id}")
+            ready_to_clean_devices[sn_lower] = time.time()
+            socketio.emit(
+                "ready_to_clean_update",
+                {
+                    "serial_number": device_id,
+                    "status": "ready_to_clean",
+                    "message": message_text,
+                },
+            )
+
+        
 
     except Exception as e:
         print(f"MQTT message processing error: {e}")

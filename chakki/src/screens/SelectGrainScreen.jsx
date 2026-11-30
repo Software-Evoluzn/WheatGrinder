@@ -1,5 +1,5 @@
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,8 @@ import {
   Image,
   Pressable,
   Modal,
+  Animated,
+  Easing,
 } from 'react-native';
 
 import Feather from 'react-native-vector-icons/Feather';
@@ -249,13 +251,56 @@ const resolveSerialNumber = async (route) => {
 // ======================================================
 
 const SelectGrainScreen = ({ navigation, route }) => {
-  const [selectedGrain, setSelectedGrain] = useState('wheat');
+  const [selectedGrain, setSelectedGrain] = useState('');
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [showSwipeHint, setShowSwipeHint] = useState(false);
 
   const insets = useSafeAreaInsets();
   const scrollRef = useRef(null);
+  const swipeAnimation = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!showSwipeHint) {
+      swipeAnimation.setValue(0);
+      return;
+    }
+    const animation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(swipeAnimation, {
+          toValue: 1,
+          duration: 850,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(swipeAnimation, {
+          toValue: 0,
+          duration: 650,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ])
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [showSwipeHint, swipeAnimation]);
+
+  const swipeTranslateY = swipeAnimation.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -8],
+  });
+
+  const swipeOpacity = swipeAnimation.interpolate({
+    inputRange: [0, 0.5, 1],
+    outputRange: [0.55, 1, 0.75],
+  });
+
+  const swipeScale = swipeAnimation.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.98, 1.06],
+  });
 
   const serialNumber = route?.params?.serialNumber;
 
@@ -270,18 +315,11 @@ const SelectGrainScreen = ({ navigation, route }) => {
   });
 
   const updateSwipeHint = () => {
-    const {
-      offset,
-      contentHeight,
-      viewportHeight,
-    } = scrollMetrics.current;
+    const { offset, contentHeight, viewportHeight } = scrollMetrics.current;
+    const remainingHeight = contentHeight - viewportHeight - Math.max(0, offset);
 
-    const remainingHeight =
-      contentHeight - viewportHeight - offset;
-
-    setShowSwipeHint(
-      viewportHeight > 0 && remainingHeight > 15
-    );
+    // Hide at the bottom; show again whenever more grains are below.
+    setShowSwipeHint(viewportHeight > 0 && remainingHeight > 15);
   };
 
   const handleScroll = ({ nativeEvent }) => {
@@ -517,12 +555,10 @@ const SelectGrainScreen = ({ navigation, route }) => {
             })}
           </View>
         </ScrollView>
-      </View>
 
-      {/* TRANSPARENT SWIPE-UP INDICATOR */}
-      {/* Fixed height prevents layout jumping */}
+      {/* FLOATING TRANSPARENT SWIPE-UP INDICATOR */}
 
-      <View style={styles.swipeHintContainer}>
+      <View pointerEvents="box-none" style={styles.swipeHintContainer}>
         {showSwipeHint && (
           <Pressable
             onPress={handleSwipePress}
@@ -533,18 +569,27 @@ const SelectGrainScreen = ({ navigation, route }) => {
               pressed && { opacity: 0.6 },
             ]}
           >
-            <Feather
-              name="chevrons-up"
-              size={30}
-              color={BRAND_PURPLE}
-              style={styles.swipeIcon}
-            />
-
-            <Text style={styles.swipeHintText}>
-              Swipe up for more
-            </Text>
+            <Animated.View
+              style={{
+                opacity: swipeOpacity,
+                transform: [
+                  { translateY: swipeTranslateY },
+                  { scale: swipeScale },
+                ],
+              }}
+            >
+              <Feather
+                name="chevrons-up"
+                size={32}
+                color="rgba(48, 48, 54, 0.78)"
+                style={styles.swipeIcon}
+              />
+            </Animated.View>
+            <Text style={styles.swipeHintText}>SWIPE UP</Text>
           </Pressable>
         )}
+      </View>
+
       </View>
 
       {/* BOTTOM BUTTONS */}
@@ -556,7 +601,7 @@ const SelectGrainScreen = ({ navigation, route }) => {
         style={[
           styles.bottomBar,
           {
-            paddingBottom: insets.bottom + 4,
+            paddingBottom: insets.bottom + 8,
           },
         ]}
       >
@@ -623,7 +668,7 @@ export default SelectGrainScreen;
 // STYLES
 // ======================================================
 
-const CARD_GAP = spacing.md;
+const CARD_GAP = 12;
 
 const styles = StyleSheet.create({
   // HEADER MENU
@@ -680,9 +725,9 @@ const styles = StyleSheet.create({
   },
 
   scrollContent: {
-    paddingHorizontal: spacing.xxl,
+    paddingHorizontal: 20,
     paddingTop: spacing.md,
-    paddingBottom: 4,
+    paddingBottom: 16,
   },
 
   heading: {
@@ -705,14 +750,16 @@ const styles = StyleSheet.create({
 
   card: {
     width: '48%',
-    aspectRatio: 0.9,
+    aspectRatio: 1.02,
     backgroundColor: colors.surface,
     borderRadius: radii.lg,
     borderWidth: 1.5,
     borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: spacing.sm,
+    paddingHorizontal: 5,
+    paddingTop: 8,
+    paddingBottom: 9,
     marginBottom: CARD_GAP,
     ...shadows.subtle,
   },
@@ -723,21 +770,24 @@ const styles = StyleSheet.create({
   },
 
   thumbWrap: {
-    width: 128,
-    height: 128,
+    width: '100%',
+    flex: 1,
+    minHeight: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: spacing.sm,
+    marginBottom: 4,
+    overflow: 'hidden',
   },
 
   thumb: {
-    width: 118,
-    height: 118,
+    width: '100%',
+    height: '100%',
   },
 
   wheatThumb: {
-    width: 158,
-    height: 158,
+    width: '100%',
+    height: '100%',
+    transform: [{ scale: 1.32 }],
   },
 
   label: {
@@ -747,6 +797,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     textAlign: 'center',
     maxWidth: '100%',
+    lineHeight: 18,
   },
 
   labelSelected: {
@@ -768,7 +819,12 @@ const styles = StyleSheet.create({
   // TRANSPARENT SWIPE INDICATOR
 
   swipeHintContainer: {
-    height: 46,
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 4,
+    height: 76,
+    zIndex: 5,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'transparent',
@@ -779,26 +835,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'transparent',
-    paddingHorizontal: 16,
+    borderWidth: 0,
+    borderRadius: 28,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
   },
 
   swipeIcon: {
-    opacity: 0.75,
+    opacity: 1,
   },
 
   swipeHintText: {
-    color: BRAND_PURPLE,
-    fontSize: 12,
-    fontWeight: '600',
+    color: 'rgba(48, 48, 54, 0.85)',
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+    marginTop: 0,
     textAlign: 'center',
-    marginTop: -4,
   },
 
   // COMPACT BOTTOM ACTION BAR
 
   bottomBar: {
-    paddingTop: 2,
-    paddingHorizontal: layout.screenPaddingHorizontal,
+    paddingTop: 12,
+    paddingHorizontal: 20,
     gap: 0,
     marginTop: 0,
     marginBottom: 0,
@@ -808,7 +868,7 @@ const styles = StyleSheet.create({
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
+    gap: 10,
     marginTop: 0,
     marginBottom: 0,
     paddingBottom: 0,

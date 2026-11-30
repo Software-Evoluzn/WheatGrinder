@@ -36,7 +36,7 @@ const RegisterScreen = ({ navigation }) => {
   const [purpleTop, setPurpleTop] = useState(Math.round(screenH * 0.55));
   const onCardLayout = (e) => {
     const { y, height } = e.nativeEvent.layout;
-    setPurpleTop(Math.round(y + height * 0.8));
+    setPurpleTop(Math.round(y + height * 0.78));
   };
 
   const [userName, setUserName] = useState('');
@@ -186,8 +186,15 @@ const RegisterScreen = ({ navigation }) => {
   // UI
   // ==========================================
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+    <SafeAreaView
+      style={styles.container}
+      edges={['top', 'bottom', 'left', 'right']}
+    >
+      <StatusBar
+        barStyle="dark-content"
+        backgroundColor="transparent"
+        translucent
+      />
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -222,12 +229,17 @@ const RegisterScreen = ({ navigation }) => {
           </View>
 
           {/* Sign Up card */}
-          <View style={styles.registerCard} onLayout={onCardLayout}>
-            <Text style={styles.registerTitle}>Sign Up</Text>
+          <View
+            style={[styles.registerCard, isCompact && styles.registerCardCompact]}
+            onLayout={onCardLayout}
+          >
+            <Text style={[styles.registerTitle, isCompact && styles.registerTitleCompact]}>
+              Sign Up
+            </Text>
 
             {/* User Name */}
             <TextInput
-              style={styles.input}
+              style={[styles.input, isCompact && styles.inputCompact]}
               value={userName}
               onChangeText={setUserName}
               placeholder="User Name"
@@ -236,7 +248,7 @@ const RegisterScreen = ({ navigation }) => {
             />
 
             {/* Password */}
-            <View style={styles.passwordContainer}>
+            <View style={[styles.passwordContainer, isCompact && styles.inputCompact]}>
               <TextInput
                 style={styles.passwordInput}
                 value={password}
@@ -258,7 +270,7 @@ const RegisterScreen = ({ navigation }) => {
             </View>
 
             {/* Confirm Password */}
-            <View style={styles.passwordContainer}>
+            <View style={[styles.passwordContainer, isCompact && styles.inputCompact]}>
               <TextInput
                 style={styles.passwordInput}
                 value={confirmPassword}
@@ -281,7 +293,7 @@ const RegisterScreen = ({ navigation }) => {
 
             {/* Email */}
             <TextInput
-              style={styles.input}
+              style={[styles.input, isCompact && styles.inputCompact]}
               value={email}
               onChangeText={setEmail}
               placeholder="Email ID"
@@ -292,7 +304,7 @@ const RegisterScreen = ({ navigation }) => {
 
             {/* Mobile Number */}
             <TextInput
-              style={styles.input}
+              style={[styles.input, isCompact && styles.inputCompact]}
               value={mobileNumber}
               onChangeText={setMobileNumber}
               placeholder="Mobile Number"
@@ -326,25 +338,30 @@ const RegisterScreen = ({ navigation }) => {
 
             {/* Sign Up Button */}
             <TouchableOpacity
-              style={styles.signupButton}
+              style={[styles.signupButton, isCompact && styles.signupButtonCompact]}
               onPress={handleRegister}
               disabled={loading}
               activeOpacity={0.8}
             >
               <Text style={styles.signupButtonText}>
-                {loading ? 'Creating Account...' : 'Sign Up'}
+                {loading ? 'Creating Account...' : 'SIGN UP'}
               </Text>
             </TouchableOpacity>
           </View>
 
           {/* Back to Login (on purple) */}
-          <View style={styles.loginLinkContainer}>
+          <View
+            style={[
+              styles.loginLinkContainer,
+              isCompact && styles.loginLinkContainerCompact,
+            ]}
+          >
             <Text style={styles.loginLinkText}>Already Registered?</Text>
             <TouchableOpacity
               style={styles.loginLinkButton}
               onPress={() => navigation.replace('Login')}
             >
-              <Text style={styles.loginLinkButtonText}>Login</Text>
+              <Text style={styles.loginLinkButtonText}>LOGIN</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -358,14 +375,14 @@ export default RegisterScreen;
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#55327A', // Bottom overscroll par bhi purple background dikhega
+    backgroundColor: '#FFFFFF',
   },
 
   scrollContainer: {
     flexGrow: 1,
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
-    paddingBottom: 40, // Keyboard khulne par neeche scroll space
+    paddingBottom: 56,
   },
 
   purpleBg: {
@@ -378,43 +395,43 @@ const styles = StyleSheet.create({
 
   logoWrap: {
     alignItems: 'center',
-    paddingTop: 12,
-    paddingBottom: 20,
-  },
-
-  logoWrapCompact: {
     paddingTop: 8,
     paddingBottom: 14,
   },
 
+  logoWrapCompact: {
+    paddingTop: 6,
+    paddingBottom: 10,
+  },
+
   millLogo: {
-    width: 245,
-    height: 92,
-    marginBottom: 10,
+    width: 230,
+    height: 82,
+    marginBottom: 8,
   },
 
   millLogoCompact: {
-    width: 210,
-    height: 76,
-    marginBottom: 6,
+    width: 200,
+    height: 68,
+    marginBottom: 4,
   },
 
   byText: {
-    fontSize: 14,
+    fontSize: 13,
     fontStyle: 'italic',
     fontWeight: '400',
     color: '#666666',
-    marginVertical: 3,
+    marginVertical: 2,
     letterSpacing: 0.4,
   },
 
   byTextCompact: {
     fontSize: 12,
-    marginVertical: 3,
+    marginVertical: 2,
   },
 
   rasoiLogoWrap: {
-    transform: [{ scale: 0.9 }],
+    transform: [{ scale: 0.88 }],
   },
 
   registerCard: {
@@ -422,9 +439,9 @@ const styles = StyleSheet.create({
     maxWidth: 340,
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
-    paddingHorizontal: 24,
-    paddingTop: 24,
-    paddingBottom: 24,
+    paddingHorizontal: 22,
+    paddingTop: 18,
+    paddingBottom: 20,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.18,
@@ -432,33 +449,49 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
 
+  registerCardCompact: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 16,
+  },
+
   registerTitle: {
-    fontSize: 26,
+    fontSize: 24,
     fontWeight: '400',
     color: '#111111',
     textAlign: 'center',
-    marginBottom: 18,
+    marginBottom: 14,
+  },
+
+  registerTitleCompact: {
+    fontSize: 21,
+    marginBottom: 10,
   },
 
   input: {
-    height: 48,
+    height: 44,
     backgroundColor: '#E9E9E9',
     borderRadius: 8,
     paddingHorizontal: 14,
     fontSize: 14,
     color: '#222222',
-    marginBottom: 14,
+    marginBottom: 11,
+  },
+
+  inputCompact: {
+    height: 40,
+    marginBottom: 8,
   },
 
   passwordContainer: {
-    height: 48,
+    height: 44,
     backgroundColor: '#E9E9E9',
     borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
     paddingLeft: 14,
     paddingRight: 10,
-    marginBottom: 14,
+    marginBottom: 11,
   },
 
   passwordInput: {
@@ -476,23 +509,27 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginBottom: 14,
-    paddingVertical: 4,
+    marginBottom: 10,
+    paddingVertical: 2,
   },
 
   biometricCheckboxLabel: {
     color: '#333333',
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '500',
   },
 
   signupButton: {
-    height: 50,
+    height: 46,
     backgroundColor: '#7DC24D',
     borderRadius: 9,
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 6,
+    marginTop: 4,
+  },
+
+  signupButtonCompact: {
+    height: 42,
   },
 
   signupButtonText: {
@@ -505,8 +542,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 28,
-    gap: 16,
+    marginTop: 18,
+    gap: 14,
+  },
+
+  loginLinkContainerCompact: {
+    marginTop: 14,
   },
 
   loginLinkText: {
@@ -521,7 +562,7 @@ const styles = StyleSheet.create({
     borderColor: '#7DC24D',
     borderRadius: 5,
     paddingHorizontal: 20,
-    paddingVertical: 7,
+    paddingVertical: 6,
   },
 
   loginLinkButtonText: {
@@ -529,4 +570,4 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
   },
-});
+});        

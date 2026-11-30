@@ -25,7 +25,6 @@ const App = () => {
   const userSerialNumbersRef = useRef([]);
   const socketRef = useRef(null);
 
-  // User ke registered devices ke serial numbers fetch karke cache karein
   const loadUserDeviceSerials = async () => {
     try {
       const customerId = await AsyncStorage.getItem('customer_id');
@@ -35,9 +34,11 @@ const App = () => {
       const data = await response.json();
 
       if (response.ok && Array.isArray(data.devices)) {
-        userSerialNumbersRef.current = data.devices.map((d) =>
-          (d.serial_number || '').toLowerCase()
-        );
+        const serials = data.devices
+          .map((d) => (d.serial_number || '').toLowerCase())
+          .filter(Boolean);
+
+        userSerialNumbersRef.current = serials;
       }
     } catch (err) {
       console.log('Global device fetch error:', err);
@@ -57,21 +58,19 @@ const App = () => {
 
     socket.on('connect', () => {
       console.log('Global Socket Connected');
-      // Reconnect hone par list refresh karein (agar user ne abhi login kiya ho)
       loadUserDeviceSerials();
     });
 
+    // Global Grain Over listener
     socket.on('grain_over_alert', async (data) => {
       if (!data?.serial_number) return;
 
-      // Agar list abhi khali hai (e.g., user ne app kholne ke baad login kiya), toh ek baar reload karein
       if (userSerialNumbersRef.current.length === 0) {
         await loadUserDeviceSerials();
       }
 
       const incomingSN = data.serial_number.toLowerCase();
 
-      // Sirf tabhi alert dikhayein jab device is user ke account se linked ho
       if (userSerialNumbersRef.current.includes(incomingSN)) {
         setGrainAlert({
           visible: true,

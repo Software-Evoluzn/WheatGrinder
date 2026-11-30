@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { io } from 'socket.io-client';
 import {
   Screen,
   MainHeader,
@@ -19,7 +20,9 @@ import {
 } from './ui';
 import { colors, spacing, radii, typography, shadows, layout } from './theme';
 import DeviceOfflineGuard from '../components/DeviceOfflineGuard';
+import IP_CONFIG from '../services/ip.json';
 
+const API_BASE_URL = IP_CONFIG.BASE_URL;
 const BRAND_GREEN = '#7DC24d';
 
 /* -------------------------------------------------------------------------- */
@@ -101,21 +104,57 @@ const ClothHero = () => (
 );
 
 const CollectionClothScreen = ({ navigation, route }) => {
-  // 2. Extract the serialNumber (or entire device object) from route params
+  // Extract the serialNumber (or entire device object) from route params
   const serialNumber = route?.params?.serialNumber || route?.params?.device?.serial_number;
   const device = route?.params?.device;
 
-  const handleNext = () => {
-    if (navigation?.navigate) navigation.navigate('ReadyToInitiateSelfCleaning', {
-      serialNumber: serialNumber,
-      device: device
+  // Socket listener for ready_to_clean_update
+  useEffect(() => {
+    if (!serialNumber) return;
+
+    const socket = io(API_BASE_URL, {
+      transports: ['websocket'],
+      reconnection: true,
+      reconnectionDelay: 1000,
     });
+
+    socket.on('ready_to_clean_update', (data) => {
+      if (!data?.serial_number) return;
+
+      const incomingSN = data.serial_number.toLowerCase();
+      const currentSN = serialNumber.toLowerCase();
+
+      if (incomingSN === currentSN && data.status === 'ready_to_clean') {
+        socket.emit('clear_ready_to_clean', {
+          serial_number: data.serial_number,
+        });
+
+        if (navigation?.navigate) {
+          navigation.navigate('ReadyToInitiateSelfCleaning', {
+            serialNumber: serialNumber,
+            device: device,
+          });
+        }
+      }
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, [serialNumber, device, navigation]);
+
+  const handleNext = () => {
+    if (navigation?.navigate) {
+      navigation.navigate('ReadyToInitiateSelfCleaning', {
+        serialNumber: serialNumber,
+        device: device,
+      });
+    }
   };
 
   return (
     <Screen background={colors.background}>
       {/* Header matches the flow screens: back + greeting/title + static menu. */}
-
       <DeviceOfflineGuard navigation={navigation} serialNumber={serialNumber} />
 
       <MainHeader

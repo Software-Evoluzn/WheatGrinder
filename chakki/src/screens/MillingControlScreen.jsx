@@ -13,6 +13,20 @@ import DeviceOfflineGuard from '../components/DeviceOfflineGuard';
 
 const SOCKET_URL = IPCONFIG.BASE_URL;
 const PAUSE_TIMEOUT_MS = 120000; // 2 minute
+const START_TIMEOUT_MS = 120000; // 2 minute
+
+// Route name of GrainConfirmationScreen in your navigator.
+// Change this if you registered it under a different name.
+const GRAIN_CONFIRMATION_ROUTE = 'GrainConfirmationScreen';
+
+/* Brand green used for START + CHANGE TEXTURE */
+const GREEN = '#7DC24D';
+const GREEN_DARK = '#5E9C32';
+const GREEN_BORDER = '#6AAE3B';
+const GREEN_SOFT = '#EAF6DF';
+const GREEN_SOFT_BORDER = '#BFE3A3';
+const GREEN_LIGHTEST = '#F5FAEF';
+const GREEN_LIGHTEST_BORDER = '#D6EDC3';
 
 /* Static overflow (kebab) menu */
 const HeaderMenu = () => {
@@ -162,13 +176,13 @@ const ControlButton = ({ active, icon, label, onPress, disabled, iconNudge = 0, 
   const iconColor = active
     ? '#FFFFFF'
     : isStart
-      ? '#16A34A'
+      ? GREEN
       : colors.textMuted;
 
   return (
     <View style={styles.controlItem}>
       <View style={styles.circleWrapper}>
-        {/* Expanding Emerald Ripple Ring when START is running */}
+        {/* Expanding ripple ring when START is running */}
         {isStart && (
           <Animated.View
             pointerEvents="none"
@@ -277,16 +291,26 @@ const MillingControlScreen = ({ navigation, route }) => {
   const flowRate = route?.params?.flowRate;
   const showFlowRate = grainId === 'others' && flowRate != null;
 
-  const [processState, setProcessState] = useState(route?.params?.processState ?? null); // null | 'START' | 'PAUSE'
-  const [pendingAction, setPendingAction] = useState(null); // null | 'START' | 'PAUSE'
-  const [isLoading, setIsLoading] = useState(false);
+  // GrainConfirmationScreen sends waitForStart: true after publishing startGrinding.
+  // The screen then shows "Please Wait" until the machine confirms the start.
+  const waitForStart =
+  route?.params?.waitForStart === true || route?.params?.waitForStart === 'true';
+
+  const [processState, setProcessState] = useState(
+    waitForStart ? null : (route?.params?.processState ?? null)
+  ); // null | 'START' | 'PAUSE'
+  const [pendingAction, setPendingAction] = useState(waitForStart ? 'START' : null); // null | 'START' | 'PAUSE'
+  const [isLoading, setIsLoading] = useState(waitForStart);
   const [error, setError] = useState(null);
   const [backWarningOpen, setBackWarningOpen] = useState(false);
 
   const socketRef = useRef(null);
   const pauseTimeoutRef = useRef(null);
+  const startTimeoutRef = useRef(null);
+  const startWaitingRef = useRef(waitForStart);
   const serialRef = useRef(null);
   const allowNavigationRef = useRef(false);
+  const handleBackRef = useRef(null);
 
   const sending = pendingAction !== null;
   const textureLocked = sending || isLoading;
@@ -296,10 +320,34 @@ const MillingControlScreen = ({ navigation, route }) => {
   const isBackBlockedRef = useRef(isBackBlocked);
   isBackBlockedRef.current = isBackBlocked;
 
+  // Resolve serial number, and ask the server if the start reply already arrived
   useEffect(() => {
     resolveSerialNumber(route)
-      .then((sn) => { serialRef.current = sn; })
+      .then((sn) => {
+        serialRef.current = sn;
+        if (startWaitingRef.current) {
+          socketRef.current?.emit('check_start', { serial_number: sn });
+        }
+      })
       .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Timeout for the initial wait (coming from GrainConfirmationScreen)
+  useEffect(() => {
+    if (!waitForStart) return undefined;
+
+    startTimeoutRef.current = setTimeout(() => {
+      startWaitingRef.current = false;
+      setIsLoading(false);
+      setPendingAction(null);
+      setError({
+        title: 'No response',
+        message: 'Machine did not confirm start. Please try again.',
+      });
+    }, START_TIMEOUT_MS);
+
+    return () => clearTimeout(startTimeoutRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -308,11 +356,21 @@ const MillingControlScreen = ({ navigation, route }) => {
     if (incoming !== undefined) setProcessState(incoming);
   }, [route?.params?.processState]);
 
+  // Swipe-back gesture is always off, so the only ways back are the header arrow
+  // and the hardware back button, and both go through handleBack (publish + navigate).
   useEffect(() => {
     navigation?.setOptions?.({
-      gestureEnabled: !isBackBlocked,
+      gestureEnabled: false,
     });
-  }, [navigation, isBackBlocked]);
+  }, [navigation]);
+
+  // When we come back to this screen (e.g. from SetGrindTexture), back is guarded again
+  useEffect(() => {
+    const unsub = navigation?.addListener?.('focus', () => {
+      allowNavigationRef.current = false;
+    });
+    return unsub;
+  }, [navigation]);
 
   useEffect(() => {
     const unsubscribe = navigation?.addListener?.('beforeRemove', (e) => {
@@ -321,7 +379,7 @@ const MillingControlScreen = ({ navigation, route }) => {
       }
 
       const actionType = e?.data?.action?.type;
-      if (actionType === 'RESET' || actionType === 'NAVIGATE' || actionType === 'REPLACE') {
+      if (actionType === 'RESET' || actionType === 'REPLACE') {
         setBackWarningOpen(false);
         return;
       }
@@ -330,11 +388,10 @@ const MillingControlScreen = ({ navigation, route }) => {
       setBackWarningOpen(true);
     });
 
+    // Hardware back always goes through handleBack
+    // (it shows the warning if blocked, otherwise publishes backButton and navigates)
     const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (allowNavigationRef.current || !isBackBlockedRef.current) {
-        return false;
-      }
-      setBackWarningOpen(true);
+      handleBackRef.current?.();
       return true;
     });
 
@@ -352,6 +409,10 @@ const MillingControlScreen = ({ navigation, route }) => {
 
     socket.on('connect', () => {
       console.log('Connected to SocketIO server');
+      // If we are still waiting for start, check whether the reply already came
+      if (startWaitingRef.current && serialRef.current) {
+        socket.emit('check_start', { serial_number: serialRef.current });
+      }
     });
 
     socket.on('connect_error', (e) => {
@@ -372,39 +433,31 @@ const MillingControlScreen = ({ navigation, route }) => {
       }
     });
 
+    socket.on('start_status_update', (data) => {
+      console.log('Start update:', data);
+
+      const sn = serialRef.current?.toLowerCase();
+      if (sn && data?.serial_number?.toLowerCase() !== sn) return;
+
+      // Ignore start messages we are not waiting for
+      if (!startWaitingRef.current) return;
+
+      if (data?.status === 'start_screen') {
+        startWaitingRef.current = false;
+        clearTimeout(startTimeoutRef.current);
+        setIsLoading(false);
+        setPendingAction(null);
+        setProcessState('START');
+      }
+    });
+
     return () => {
       clearTimeout(pauseTimeoutRef.current);
+      clearTimeout(startTimeoutRef.current);
       socket.disconnect();
       socketRef.current = null;
     };
   }, []);
-
-  const handleBack = () => {
-    if (isBackBlocked) {
-      setBackWarningOpen(true);
-      return;
-    }
-    if (navigation?.goBack) navigation.goBack();
-  };
-
-  const handleGoHome = () => {
-    allowNavigationRef.current = true;
-    navigation.navigate('Main');
-  };
-
-  const handleEditTexture = () => {
-    if (textureLocked) return;
-    allowNavigationRef.current = true;
-    navigation.navigate('SetGrindTexture', {
-      grain: grainId,
-      grainName: route?.params?.grainName,
-      textureValue,
-      flowRate,                       // keep flow rate so it isn't lost
-      serialNumber: route?.params?.serialNumber,
-      fromMilling: true,
-      processState,
-    });
-  };
 
   const publish = async (command) => {
     const sn = await resolveSerialNumber(route);
@@ -418,17 +471,105 @@ const MillingControlScreen = ({ navigation, route }) => {
     return sn;
   };
 
+  const handleBack = async () => {
+    if (isBackBlocked) {
+      setBackWarningOpen(true);
+      return;
+    }
+
+    // Machine is paused: tell it we are leaving, and only navigate if publish succeeded
+    if (processState === 'PAUSE') {
+      setIsLoading(true);
+      try {
+        await publish('backButton');
+      } catch (e) {
+        setError({ title: "Couldn't go back", message: e.message });
+        setIsLoading(false);
+        return;
+      }
+      setIsLoading(false);
+    }
+
+    allowNavigationRef.current = true;
+
+    const params = {
+      grain: grainId,
+      grainName: route?.params?.grainName,
+      flowRate,
+      serialNumber: route?.params?.serialNumber,
+    };
+    // GrainConfirmationScreen reads the numeric level from `texture`
+    if (textureValue != null) params.texture = textureValue;
+
+    navigation.navigate(GRAIN_CONFIRMATION_ROUTE, params);
+  };
+  handleBackRef.current = handleBack;
+
+  const handleGoHome = () => {
+    if (isBackBlocked) {
+      setBackWarningOpen(true);
+      return;
+    }
+    navigation.navigate('Main');
+  };
+
+  const handleEditTexture = async () => {
+    if (textureLocked) return;
+
+    setIsLoading(true);
+    try {
+      await publish('textureButtonFromStartPauseTextureScreen');
+    } catch (e) {
+      setError({ title: "Couldn't change texture", message: e.message });
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(false);
+
+    allowNavigationRef.current = true;
+    navigation.navigate('SetGrindTexture', {
+      grain: grainId,
+      grainName: route?.params?.grainName,
+      textureValue,
+      flowRate,
+      serialNumber: route?.params?.serialNumber,
+      fromMilling: true,
+      processState,
+    });
+  };
+
   const handleToggleStart = async () => {
-    if (sending || isLoading) return;
+    if (sending || isLoading || processState === 'START') return;
+
     setPendingAction('START');
+    setIsLoading(true);
+    startWaitingRef.current = true;
+
+    // Timeout is set BEFORE publish, so a fast machine reply can't race it
+    clearTimeout(startTimeoutRef.current);
+    startTimeoutRef.current = setTimeout(() => {
+      startWaitingRef.current = false;
+      setIsLoading(false);
+      setPendingAction(null);
+      setError({
+        title: 'No response',
+        message: 'Machine did not confirm start. Please try again.',
+      });
+    }, START_TIMEOUT_MS);
 
     try {
+      const sn = await resolveSerialNumber(route);
+      serialRef.current = sn;
+
+      socketRef.current?.emit('start_start', { serial_number: sn });
+
       await publish('startGrinding');
-      setProcessState('START');
     } catch (e) {
-      setError({ title: "Couldn't start", message: e.message });
-    } finally {
+      startWaitingRef.current = false;
+      clearTimeout(startTimeoutRef.current);
+      setIsLoading(false);
       setPendingAction(null);
+      setError({ title: "Couldn't start", message: e.message });
     }
   };
 
@@ -443,6 +584,17 @@ const MillingControlScreen = ({ navigation, route }) => {
     setPendingAction('PAUSE');
     setIsLoading(true);
 
+    // Timeout is set BEFORE publish, so a fast machine reply can't race it
+    clearTimeout(pauseTimeoutRef.current);
+    pauseTimeoutRef.current = setTimeout(() => {
+      setIsLoading(false);
+      setPendingAction(null);
+      setError({
+        title: 'No response',
+        message: 'Machine did not confirm pause. Please try again.',
+      });
+    }, PAUSE_TIMEOUT_MS);
+
     try {
       const sn = await resolveSerialNumber(route);
       serialRef.current = sn;
@@ -450,16 +602,6 @@ const MillingControlScreen = ({ navigation, route }) => {
       socketRef.current?.emit('start_pause', { serial_number: sn });
 
       await publish('pauseGrinding');
-
-      clearTimeout(pauseTimeoutRef.current);
-      pauseTimeoutRef.current = setTimeout(() => {
-        setIsLoading(false);
-        setPendingAction(null);
-        setError({
-          title: 'No response',
-          message: 'Machine did not confirm pause. Please try again.',
-        });
-      }, PAUSE_TIMEOUT_MS);
     } catch (e) {
       clearTimeout(pauseTimeoutRef.current);
       setIsLoading(false);
@@ -477,12 +619,16 @@ const MillingControlScreen = ({ navigation, route }) => {
     : 'Ready';
 
   const backWarningTitle =
-    pendingAction === 'PAUSE' || isLoading ? 'Pausing Machine' : 'Milling in Progress';
+    pendingAction === 'START' ? 'Starting Machine'
+    : pendingAction === 'PAUSE' || isLoading ? 'Pausing Machine'
+    : 'Milling in Progress';
 
   const backWarningMessage =
-    pendingAction === 'PAUSE' || isLoading
-      ? 'The machine is currently pausing. Please wait until pause is confirmed before going back.'
-      : 'The machine is currently running. Please tap PAUSE and wait for it to pause before going back.';
+    pendingAction === 'START'
+      ? 'The machine is starting. Please wait until start is confirmed before leaving this screen.'
+      : pendingAction === 'PAUSE' || isLoading
+        ? 'The machine is currently pausing. Please wait until pause is confirmed before leaving this screen.'
+        : 'The machine is currently running. Please tap PAUSE and wait for it to pause before leaving this screen.';
 
   return (
     <Screen background={colors.background}>
@@ -506,85 +652,88 @@ const MillingControlScreen = ({ navigation, route }) => {
       />
 
       <View style={styles.body}>
-        <StatusBadge
-          label={statusLabel}
-          variant={processState === 'PAUSE' ? 'warning' : 'info'}
-          icon={processState === 'PAUSE' ? 'pause' : 'zap'}
-          style={{ marginBottom: spacing.xxl }}
-        />
+        {/* ===== TOP SECTION: status + settings card ===== */}
+        <View style={styles.topSection}>
+          <StatusBadge
+            label={statusLabel}
+            variant={processState === 'PAUSE' ? 'warning' : 'info'}
+            icon={processState === 'PAUSE' ? 'pause' : 'zap'}
+            style={{ marginBottom: spacing.xl }}
+          />
 
-        {/* 1. Texture level chip on top (slightly larger) */}
-        <View style={styles.topTextureWrapper}>
-          <View style={styles.textureChip}>
-            <Feather name="sliders" size={16} color={colors.primary} style={{ marginRight: spacing.sm }} />
-            <Text style={styles.textureChipText}>
-              {selectedTexture}
-              {textureValue != null ? ` (LEVEL ${textureValue})` : ''}
-            </Text>
-          </View>
-        </View>
-
-        {/* 2. Grain chip on left, Change Texture button on right */}
-        <View style={styles.actionRow}>
-          <View style={styles.configChip}>
-            <Feather name="box" size={15} color={colors.primary} style={{ marginRight: spacing.xs }} />
-            <Text style={styles.configText} numberOfLines={1}>
-              {selectedGrain.toUpperCase()}
-            </Text>
-          </View>
-
-          <Pressable
-            onPress={handleEditTexture}
-            disabled={textureLocked}
-            accessibilityRole="button"
-            accessibilityLabel={`Current texture: ${selectedTexture}. Tap to change texture`}
-            accessibilityState={{ disabled: textureLocked }}
-            style={({ pressed }) => [
-              styles.changeTextureBtn,
-              pressed && { opacity: 0.85, transform: [{ scale: 0.98 }] },
-              textureLocked && { opacity: 0.5 },
-            ]}
-          >
-            <Feather name="sliders" size={16} color="#FFFFFF" style={{ marginRight: spacing.xs }} />
-            <Text style={styles.changeTextureText} numberOfLines={1}>
-              CHANGE TEXTURE
-            </Text>
-            <Feather name="chevron-right" size={16} color="#FFFFFF" style={{ marginLeft: 2 }} />
-          </Pressable>
-        </View>
-
-        {showFlowRate && (
-          <View style={styles.flowRow}>
-            <View style={styles.configChip}>
-              <Feather name="activity" size={14} color={colors.primary} style={{ marginRight: spacing.sm }} />
-              <Text style={styles.configText}>FLOW {flowRate}%</Text>
+          <View style={styles.infoCard}>
+            {/* Texture level chip */}
+            <View style={styles.textureChip}>
+              <Feather name="sliders" size={18} color={colors.primary} style={{ marginRight: spacing.sm }} />
+              <Text style={styles.textureChipText}>
+                {selectedTexture}
+                {textureValue != null ? ` (LEVEL ${textureValue})` : ''}
+              </Text>
             </View>
+
+            <View style={styles.infoDivider} />
+
+            {/* Grain chip on left, Change Texture button on right */}
+            <View style={styles.actionRow}>
+              <View style={styles.configChip}>
+                <Feather name="box" size={15} color={colors.primary} style={{ marginRight: spacing.xs }} />
+                <Text style={styles.configText} numberOfLines={1}>
+                  {selectedGrain.toUpperCase()}
+                </Text>
+              </View>
+
+              {/* Static style: START / PAUSE / loading never change how this button looks */}
+              <Pressable
+                onPress={handleEditTexture}
+                disabled={textureLocked}
+                accessibilityRole="button"
+                accessibilityLabel={`Current texture: ${selectedTexture}. Tap to change texture`}
+                accessibilityState={{ disabled: textureLocked }}
+                style={styles.changeTextureBtn}
+              >
+                <Feather name="sliders" size={16} color="#FFFFFF" style={{ marginRight: spacing.xs }} />
+                <Text style={styles.changeTextureText} numberOfLines={1}>
+                  CHANGE TEXTURE
+                </Text>
+                <Feather name="chevron-right" size={16} color="#FFFFFF" style={{ marginLeft: 2 }} />
+              </Pressable>
+            </View>
+
+            {showFlowRate && (
+              <View style={styles.flowRow}>
+                <View style={styles.configChip}>
+                  <Feather name="activity" size={14} color={colors.primary} style={{ marginRight: spacing.sm }} />
+                  <Text style={styles.configText}>FLOW {flowRate}%</Text>
+                </View>
+              </View>
+            )}
           </View>
-        )}
+        </View>
 
-        {/* 3. Prompt text */}
-        <Text style={styles.prompt}>
-          {isLoading ? 'Waiting for machine response...' : 'Choose an action to control milling'}
-        </Text>
+        {/* ===== BOTTOM SECTION: prompt + controls (fills remaining space, centered) ===== */}
+        <View style={styles.controlsSection}>
+          <Text style={styles.prompt}>
+            {isLoading ? 'Waiting for machine response...' : 'Choose an action to control milling'}
+          </Text>
 
-        {/* 4. Start and Pause buttons */}
-        <View style={styles.controlsRow}>
-          <ControlButton
-            variant="start"
-            active={processState === 'START'}
-            disabled={sending || isLoading}
-            icon="play"
-            label="START"
-            onPress={handleToggleStart}
-            iconNudge={4}
-          />
-          <ControlButton
-            active={processState === 'PAUSE'}
-            disabled={sending || isLoading}
-            icon="pause"
-            label="PAUSE"
-            onPress={handleTogglePause}
-          />
+          <View style={styles.controlsRow}>
+            <ControlButton
+              variant="start"
+              active={processState === 'START'}
+              disabled={sending || isLoading}
+              icon="play"
+              label="START"
+              onPress={handleToggleStart}
+              iconNudge={4}
+            />
+            <ControlButton
+              active={processState === 'PAUSE'}
+              disabled={sending || isLoading}
+              icon="pause"
+              label="PAUSE"
+              onPress={handleTogglePause}
+            />
+          </View>
         </View>
       </View>
 
@@ -649,17 +798,41 @@ const styles = StyleSheet.create({
   menuItemBorder: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider },
   menuItemText: { fontSize: 15, fontWeight: '700', color: colors.textPrimary },
 
+  /* ---------- Layout ---------- */
   body: {
     flex: 1,
+    paddingTop: 36,               // space between header (Milling) and status badge
+    paddingBottom: spacing.xxl,
+    paddingHorizontal: spacing.lg,
+  },
+  topSection: {
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: spacing.xxl,
-    paddingHorizontal: spacing.md,
+    width: '100%',
+  },
+  controlsSection: {
+    flex: 1,                      // takes all remaining space
+    alignItems: 'center',
+    justifyContent: 'flex-start', // controls start right below the card
+    paddingTop: 56,               // space between card and prompt; reduce/increase to move controls up/down
   },
 
-  topTextureWrapper: {
+  /* ---------- Settings card ---------- */
+  infoCard: {
+    width: '100%',
     alignItems: 'center',
-    marginBottom: spacing.xxl,
+    paddingVertical: spacing.xl,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radii.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...shadows.card,
+  },
+  infoDivider: {
+    width: '100%',
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.divider,
+    marginVertical: spacing.lg,
   },
   textureChip: {
     flexDirection: 'row',
@@ -673,7 +846,7 @@ const styles = StyleSheet.create({
     ...shadows.subtle,
   },
   textureChipText: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '800',
     color: colors.primary,
     letterSpacing: 0.6,
@@ -681,15 +854,13 @@ const styles = StyleSheet.create({
   actionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
     width: '100%',
     gap: spacing.sm,
-    marginBottom: spacing.xxl,
   },
   flowRow: {
     alignItems: 'center',
-    marginTop: -spacing.md,
-    marginBottom: spacing.xl,
+    marginTop: spacing.lg,
   },
   configChip: {
     flexDirection: 'row',
@@ -710,17 +881,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
     borderRadius: radii.pill,
-    backgroundColor: '#16A34A',
+    backgroundColor: GREEN,
     borderWidth: 1.5,
-    borderColor: '#15803D',
+    borderColor: GREEN_BORDER,
     ...shadows.subtle,
   },
   changeTextureText: {
-    fontSize: 18,
+    fontSize: 15,
     fontWeight: '800',
     color: '#FFFFFF',
     letterSpacing: 0.4,
   },
+
+  /* ---------- Controls ---------- */
   prompt: {
     ...typography.subtitle,
     color: colors.textSecondary,
@@ -740,7 +913,7 @@ const styles = StyleSheet.create({
     width: 104,
     height: 104,
     borderRadius: 52,
-    backgroundColor: '#22C55E',
+    backgroundColor: GREEN,
   },
   outerCircle: { width: 104, height: 104, borderRadius: 52, alignItems: 'center', justifyContent: 'center' },
   outerDefault: { backgroundColor: colors.primarySubtle, ...shadows.subtle },
@@ -750,42 +923,42 @@ const styles = StyleSheet.create({
   controlLabel: { marginTop: spacing.md, fontSize: 15, fontWeight: '800', color: colors.textMuted, letterSpacing: 1.5 },
   controlLabelActive: { color: colors.primary },
 
-  // START button aesthetic green shades
+  // START button green shades (based on #7DC24D)
   startOuterDefault: {
-    backgroundColor: '#DCFCE7', // Soft mint halo
+    backgroundColor: GREEN_SOFT,
     borderWidth: 1.5,
-    borderColor: '#86EFAC',
-    shadowColor: '#16A34A',
+    borderColor: GREEN_SOFT_BORDER,
+    shadowColor: GREEN,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.14,
+    shadowOpacity: 0.18,
     shadowRadius: 8,
     elevation: 4,
   },
   startOuterActive: {
-    backgroundColor: '#22C55E', // Vibrant emerald outer ring
+    backgroundColor: GREEN,
     borderWidth: 1.5,
-    borderColor: '#4ADE80',
-    shadowColor: '#16A34A',
+    borderColor: '#9AD16F',
+    shadowColor: GREEN,
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.4,
     shadowRadius: 14,
     elevation: 9,
   },
   startInnerDefault: {
-    backgroundColor: '#F0FDF4', // Crisp light mint surface
+    backgroundColor: GREEN_LIGHTEST,
     borderWidth: 1,
-    borderColor: '#BBF7D0',
+    borderColor: GREEN_LIGHTEST_BORDER,
   },
   startInnerActive: {
-    backgroundColor: '#15803D', // Deep rich forest green core
+    backgroundColor: GREEN_DARK,
     borderWidth: 1,
-    borderColor: '#166534',
+    borderColor: GREEN_BORDER,
   },
   startLabelDefault: {
-    color: '#16A34A',
+    color: GREEN,
   },
   startLabelActive: {
-    color: '#15803D',
+    color: GREEN_DARK,
   },
 
   // Spinner Dialog Styles

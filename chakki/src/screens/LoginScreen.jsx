@@ -1,4 +1,3 @@
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useState, useEffect } from 'react';
 import {
@@ -36,13 +35,8 @@ const LoginScreen = ({ navigation }) => {
   const { height: screenH } = useWindowDimensions();
   const isCompact = screenH < 760;
 
-  // Where the purple area starts
-  const [purpleTop, setPurpleTop] = useState(Math.round(screenH * 0.55));
-
-  const onCardLayout = (e) => {
-    const { y, height } = e.nativeEvent.layout;
-    setPurpleTop(Math.round(y + height * 0.78));
-  };
+  // Fixed background split position (unchanged)
+  const purpleTop = Math.round(screenH * 0.55);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -175,164 +169,172 @@ const LoginScreen = ({ navigation }) => {
         <View style={styles.screenBody}>
           <View style={[styles.purpleBg, { top: purpleTop }]} />
 
-          {/* Logos */}
-          <View style={[styles.logoWrap, isCompact && styles.logoWrapCompact]}>
-            <Image
-              source={SOFTEL_LOGO}
-              style={[styles.millLogo, isCompact && styles.millLogoCompact]}
-              resizeMode="contain"
-            />
-
-            <Text style={[styles.byText, isCompact && styles.byTextCompact]}>
-              by
-            </Text>
-
-            <View style={styles.rasoiLogoWrap}>
-              <BrandLogo
-                source={RASOI_LOGO}
-                ratio={320 / 60}
-                variant="header"
-              />
-            </View>
-          </View>
-
-          {/* Login Card */}
           <View
-            style={[styles.loginCard, isCompact && styles.loginCardCompact]}
-            onLayout={onCardLayout}
+            style={[styles.contentShift, isCompact && styles.contentShiftCompact]}
           >
-            <Text style={[styles.loginTitle, isCompact && styles.loginTitleCompact]}>
-              Login
-            </Text>
-
-            <TextInput
-              style={[styles.input, isCompact && styles.inputCompact]}
-              value={email}
-              onChangeText={setEmail}
-              placeholder="Email"
-              placeholderTextColor="#555"
-              keyboardType="email-address"
-              autoCapitalize="none"
-            />
-
-            <View
-              style={[
-                styles.passwordContainer,
-                isCompact && styles.inputCompact,
-              ]}
-            >
-              <TextInput
-                style={styles.passwordInput}
-                value={password}
-                onChangeText={setPassword}
-                placeholder="Password"
-                placeholderTextColor="#777"
-                secureTextEntry={!showPassword}
+            {/* Logos */}
+            <View style={[styles.logoWrap, isCompact && styles.logoWrapCompact]}>
+              <Image
+                source={SOFTEL_LOGO}
+                style={[styles.millLogo, isCompact && styles.millLogoCompact]}
+                resizeMode="contain"
               />
 
-              <TouchableOpacity
-                onPress={() => setShowPassword(!showPassword)}
-              >
-                <Feather
-                  name={showPassword ? 'eye-off' : 'eye'}
-                  size={20}
-                  color="#222"
-                />
-              </TouchableOpacity>
-            </View>
-
-            {/* Auto Login and Forgot Password */}
-            <View
-              style={[
-                styles.optionsRow,
-                isCompact && styles.optionsRowCompact,
-              ]}
-            >
-              <TouchableOpacity
-                style={styles.checkboxRow}
-                onPress={() => setAutoLogin(!autoLogin)}
-                activeOpacity={0.7}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <Feather
-                  name={autoLogin ? 'check-square' : 'square'}
-                  size={20}
-                  color="#55327A"
-                />
-                <Text style={styles.checkboxLabel}>Auto Login</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => navigation.navigate('ForgotPasswordScreen')}
-              >
-                <Text style={styles.forgotText}>Forgot Password ?</Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* Login Button */}
-            <TouchableOpacity
-              style={[styles.loginButton, isCompact && styles.loginButtonCompact]}
-              onPress={handleLogin}
-              disabled={loading}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.loginButtonText}>
-                {loading ? 'Logging in...' : 'LOGIN'}
+              <Text style={[styles.byText, isCompact && styles.byTextCompact]}>
+                by
               </Text>
-            </TouchableOpacity>
 
-            {/* Biometric Login */}
-            {savedBioCustomerId && (
-              <>
-                <View
-                  style={[
-                    styles.dividerRow,
-                    isCompact && styles.dividerRowCompact,
-                  ]}
-                >
-                  <View style={styles.dividerLine} />
-                  <Text style={styles.dividerText}>OR</Text>
-                  <View style={styles.dividerLine} />
-                </View>
+              <View style={styles.rasoiLogoWrap}>
+                <BrandLogo
+                  source={RASOI_LOGO}
+                  ratio={320 / 60}
+                  variant="header"
+                />
+              </View>
+            </View>
+
+            {/* Login Card */}
+            <View
+              style={[styles.loginCard, isCompact && styles.loginCardCompact]}
+            >
+              <Text
+                style={[styles.loginTitle, isCompact && styles.loginTitleCompact]}
+              >
+                Login
+              </Text>
+
+              <TextInput
+                style={[styles.input, isCompact && styles.inputCompact]}
+                value={email}
+                onChangeText={setEmail}
+                placeholder="Email"
+                placeholderTextColor="#555"
+                keyboardType="email-address"
+                autoCapitalize="none"
+              />
+
+              <View
+                style={[
+                  styles.passwordContainer,
+                  isCompact && styles.inputCompact,
+                ]}
+              >
+                <TextInput
+                  style={styles.passwordInput}
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder="Password"
+                  placeholderTextColor="#777"
+                  secureTextEntry={!showPassword}
+                />
 
                 <TouchableOpacity
-                  style={[
-                    styles.biometricFullButton,
-                    isCompact && styles.biometricButtonCompact,
-                  ]}
-                  onPress={handleBiometricLogin}
-                  disabled={loading}
-                  activeOpacity={0.8}
+                  onPress={() => setShowPassword(!showPassword)}
                 >
-                  <MaterialCommunityIcons
-                    name="fingerprint"
-                    size={22}
-                    color="#56327A"
+                  <Feather
+                    name={showPassword ? 'eye-off' : 'eye'}
+                    size={20}
+                    color="#222"
                   />
-
-                  <Text style={styles.biometricButtonText}>
-                    Login with Biometric
-                  </Text>
                 </TouchableOpacity>
-              </>
-            )}
-          </View>
+              </View>
 
-          {/* Register */}
-          <View
-            style={[
-              styles.registerContainer,
-              isCompact && styles.registerContainerCompact,
-            ]}
-          >
-            <Text style={styles.registerText}>Not Registered?</Text>
+              {/* Auto Login and Forgot Password */}
+              <View
+                style={[
+                  styles.optionsRow,
+                  isCompact && styles.optionsRowCompact,
+                ]}
+              >
+                <TouchableOpacity
+                  style={styles.checkboxRow}
+                  onPress={() => setAutoLogin(!autoLogin)}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Feather
+                    name={autoLogin ? 'check-square' : 'square'}
+                    size={20}
+                    color="#55327A"
+                  />
+                  <Text style={styles.checkboxLabel}>Auto Login</Text>
+                </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.registerButton}
-              onPress={() => navigation.navigate('Register')}
+                <TouchableOpacity
+                  onPress={() => navigation.navigate('ForgotPasswordScreen')}
+                >
+                  <Text style={styles.forgotText}>Forgot Password ?</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Login Button */}
+              <TouchableOpacity
+                style={[
+                  styles.loginButton,
+                  isCompact && styles.loginButtonCompact,
+                ]}
+                onPress={handleLogin}
+                disabled={loading}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.loginButtonText}>
+                  {loading ? 'Logging in...' : 'LOGIN'}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Biometric Login */}
+              {savedBioCustomerId && (
+                <>
+                  <View
+                    style={[
+                      styles.dividerRow,
+                      isCompact && styles.dividerRowCompact,
+                    ]}
+                  >
+                    <View style={styles.dividerLine} />
+                    <Text style={styles.dividerText}>OR</Text>
+                    <View style={styles.dividerLine} />
+                  </View>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.biometricFullButton,
+                      isCompact && styles.biometricButtonCompact,
+                    ]}
+                    onPress={handleBiometricLogin}
+                    disabled={loading}
+                    activeOpacity={0.8}
+                  >
+                    <MaterialCommunityIcons
+                      name="fingerprint"
+                      size={22}
+                      color="#56327A"
+                    />
+
+                    <Text style={styles.biometricButtonText}>
+                      Login with Biometric
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+
+            {/* Register */}
+            <View
+              style={[
+                styles.registerContainer,
+                isCompact && styles.registerContainerCompact,
+              ]}
             >
-              <Text style={styles.registerButtonText}>REGISTER</Text>
-            </TouchableOpacity>
+              <Text style={styles.registerText}>Not Registered?</Text>
+
+              <TouchableOpacity
+                style={styles.registerButton}
+                onPress={() => navigation.navigate('Register')}
+              >
+                <Text style={styles.registerButtonText}>REGISTER</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </KeyboardAvoidingView>
@@ -367,6 +369,16 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     backgroundColor: '#55327A',
+  },
+
+  contentShift: {
+    width: '100%',
+    alignItems: 'center',
+    marginTop: 28,
+  },
+
+  contentShiftCompact: {
+    marginTop: 18,
   },
 
   logoWrap: {

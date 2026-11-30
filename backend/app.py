@@ -18,6 +18,10 @@ from mqtt_client import (
     device_statuses,
     grain_over_devices,
     GRAIN_OVER_FLAG_TTL,
+    ready_to_clean_devices,
+    READY_TO_CLEAN_TTL,
+    start_screen_devices,
+    START_FLAG_TTL,
 )
 from init_db import init_schema
 from extensions import socketio
@@ -211,6 +215,46 @@ def clear_grain_over(data):
     sn = ((data or {}).get("serial_number") or "").strip().lower()
     if sn:
         grain_over_devices.pop(sn, None)
+
+
+@socketio.on("check_ready_to_clean")
+def check_ready_to_clean(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    ts = ready_to_clean_devices.get(sn)
+    if ts and (time.time() - ts) < READY_TO_CLEAN_TTL:
+        emit(
+            "ready_to_clean_update",
+            {"serial_number": sn, "status": "ready_to_clean"},
+            to=request.sid,
+        )
+    elif ts:
+        ready_to_clean_devices.pop(sn, None)
+
+
+@socketio.on("clear_ready_to_clean")
+def clear_ready_to_clean(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    if sn:
+        ready_to_clean_devices.pop(sn, None)
+
+@socketio.on("start_start")
+def start_start(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    if sn:
+        start_screen_devices.pop(sn, None)
+
+@socketio.on("check_start")
+def check_start(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    ts = start_screen_devices.get(sn)
+    if ts and (time.time() - ts) < START_FLAG_TTL:
+        emit(
+            "start_status_update",
+            {"serial_number": sn, "status": "start_screen"},
+            to=request.sid,
+        )
+    elif ts:
+        start_screen_devices.pop(sn, None)
 
 
 # ============================================================

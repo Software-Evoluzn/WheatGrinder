@@ -20,6 +20,10 @@ def allowed_file(filename):
 # HELPER: DB se customer ka naam nikalo aur device ko MQTT se bhejo
 # Payload format: registeredName:NAME
 # ---------------------------------------------------------------
+# ---------------------------------------------------------------
+# HELPER: DB se customer ka naam nikalo aur device ko MQTT se bhejo
+# Payload format: registeredName:NAME -> fir QRScanned
+# ---------------------------------------------------------------
 def send_register_name(serial_number, customer_id):
     try:
         cur = get_cursor()
@@ -38,17 +42,26 @@ def send_register_name(serial_number, customer_id):
 
         if not name:
             print(f"[REGISTER-NAME] No name found for customer {customer_id}")
-            return False
+            return False, False
 
         topic = f"{serial_number}/control"
         message = f"registeredName:{name}"
 
         subscribe_to_device(serial_number)
-        return bool(publish_message(topic, message))
+        
+        # 1. Pehle registeredName publish karein
+        name_sent = bool(publish_message(topic, message))
+        qr_sent = False
+
+        # 2. Agar registeredName publish ho gaya, tabhi QRScanned publish karein
+        if name_sent:
+            qr_sent = bool(publish_message(topic, "QRScanned"))
+
+        return name_sent, qr_sent
 
     except Exception as e:
         print(f"[REGISTER-NAME] ERROR: {e}")
-        return False
+        return False, False
 
 
 # ---------------------------------------------------------------
@@ -128,7 +141,7 @@ def register_product():
         get_db().commit()
 
         # Publish registeredName:NAME to MQTT
-        mqtt_sent = send_register_name(serial_number, customer_id)
+        mqtt_sent , qr_scanned_sent = send_register_name(serial_number, customer_id)
 
         return jsonify({
             "message": "Product Registered Successfully",
@@ -137,7 +150,8 @@ def register_product():
             "invoice_path": invoice_path,
             "purchase_date": str(purchase_date_obj.date()),
             "warranty_expiry": str(warranty_expiry.date()),
-            "mqtt_published": mqtt_sent
+            "mqtt_published": mqtt_sent,
+            "qr_scanned_published": qr_scanned_sent
         }), 200
 
     except Exception as e:
