@@ -9,17 +9,43 @@ import {
 import {
   NavigationContainer,
   createNavigationContainerRef,
+  CommonActions,
 } from '@react-navigation/native';
 import { io } from 'socket.io-client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import AppNavigator from './src/navigation/AppNavigator';
 import IP_CONFIG from './src/services/ip.json';
 import { sendDeviceCommand } from './src/services/deviceApi';
+import { getGrainConfig } from './src/services/grainLevels';
 
 const API_BASE_URL = IP_CONFIG.BASE_URL;
 
 // Global navigation ref — lets us navigate from outside any screen
 const navigationRef = createNavigationContainerRef();
+
+// grain id (sent by backend from the device grain code)  ->  MQTT command name
+const GRAIN_COMMANDS = {
+  wheat: 'wheat',
+  chana_dal: 'chanaDal',
+  rice: 'rice',
+  ragi: 'ragi',
+  jowar: 'jowar',
+  bajra: 'bajra',
+  others: 'other',
+  masala: 'masala',
+  fada: 'fada',
+};
+
+// Same params SelectGrainScreen passes to GrainConfirmationScreen
+const buildGrainParams = (grainId) => {
+  if (!grainId || !GRAIN_COMMANDS[grainId]) return {};
+  const cfg = getGrainConfig(grainId);
+  return {
+    grain: grainId,
+    grainCommand: GRAIN_COMMANDS[grainId],
+    texture: cfg?.default,
+  };
+};
 
 const App = () => {
   const [grainAlert, setGrainAlert] = useState({
@@ -32,6 +58,9 @@ const App = () => {
   // Cache of the logged-in user's devices: { customerId, devices: [] }
   const userDevicesRef = useRef({ customerId: null, devices: [] });
   const socketRef = useRef(null);
+
+  // Latest grain id reported by each device: { 'softelf0c09a': 'bajra' }
+  const deviceGrainRef = useRef({});
 
   // Fetch devices for the currently logged-in user.
   // Returns [] if nobody is logged in.
@@ -242,9 +271,41 @@ const App = () => {
       const currentRoute = navigationRef.getCurrentRoute();
       if (currentRoute?.name === 'GrainConfirmationScreen') return;
 
+      // Grain currently selected on the machine (from its 10s status message)
+      const grainId = data.grain || deviceGrainRef.current[incomingSN];
+
       navigationRef.navigate('GrainConfirmationScreen', {
         serialNumber: device.serial_number,
         device: device,
+        ...buildGrainParams(grainId),
+      });
+    });
+
+    // Live grain sync: device sends {device_id:<sn>:1.0.0:8:0:0:<grainCode>}
+    // every ~10s. If the grain changes on the machine while the user is on
+    // GrainConfirmationScreen, update that screen's grain/texture params.
+    socket.on('grain_code_update', (data) => {
+      if (!data?.serial_number || !data.grain) return;
+
+      const sn = data.serial_number.toLowerCase();
+      const prevGrain = deviceGrainRef.current[sn];
+      deviceGrainRef.current[sn] = data.grain;
+
+      // First reading, or grain unchanged since the last status message
+      if (prevGrain === undefined || prevGrain === data.grain) return;
+
+      if (!navigationRef.isReady()) return;
+
+      const route = navigationRef.getCurrentRoute();
+      if (route?.name !== 'GrainConfirmationScreen') return;
+
+      const routeSN = (route.params?.serialNumber || '').toLowerCase();
+      if (routeSN !== sn) return;
+      if (route.params?.grain === data.grain) return;
+
+      navigationRef.dispatch({
+        ...CommonActions.setParams(buildGrainParams(data.grain)),
+        source: route.key,
       });
     });
 

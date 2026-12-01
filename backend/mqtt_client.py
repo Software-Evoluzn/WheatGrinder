@@ -26,6 +26,23 @@ start_screen_devices = {}
 self_cleaning_progress_devices = {}
 grain_confirmation_devices = {}  # navigate app to GrainConfirmation screen
 
+# Latest grain reported by the device in its periodic status message
+# {device_id:softelF0C09A:1.0.0:8:0:0:6}  -> last number = grain code
+device_grain_codes = {}  # { "softelf0c09a": {"code": 6, "grain": "bajra", "timestamp": ...} }
+
+# grain code (from device)  ->  grain id (used by the app)
+GRAIN_CODE_MAP = {
+    1: "wheat",
+    2: "chana_dal",
+    3: "rice",
+    4: "ragi",
+    5: "jowar",
+    6: "bajra",
+    7: "others",   # haldi / other
+    8: "masala",
+    9: "fada",
+}
+
 PAUSE_FLAG_TTL = 60
 CLEANING_FLAG_TTL = 60
 GRAIN_OVER_FLAG_TTL = 60
@@ -34,6 +51,15 @@ START_FLAG_TTL = 60
 SELF_CLEANING_TTL = 60
 CLEANING_DONE_NAV_TTL = 60
 GRAIN_CONFIRMATION_TTL = 60
+GRAIN_CODE_TTL = 30  # device sends status every ~10s
+
+
+def get_current_grain(sn_lower):
+    """Latest grain reported by the device, or None if unknown / stale."""
+    info = device_grain_codes.get(sn_lower)
+    if info and (time.time() - info["timestamp"]) < GRAIN_CODE_TTL:
+        return info
+    return None
 
 
 def update_device_status(serial_number, status):
@@ -128,6 +154,14 @@ def on_message(client, userdata, msg):
         is_grain_confirmation = (
             "start or change grinding setting" in payload_lower
         )
+
+        # Periodic status e.g. "1.0.0:8:0:0:6" -> last number is the grain code
+        grain_code = None
+        hb = re.match(r"^\s*\d+(?:\.\d+)*:\d+:\d+:\d+:(\d+)\s*$", message_text)
+        if hb:
+            code = int(hb.group(1))
+            if code in GRAIN_CODE_MAP:
+                grain_code = code
 
         if is_pause_screen:
             status = "pause_screen"
@@ -279,15 +313,35 @@ def on_message(client, userdata, msg):
 
         
 
+        # Live grain sync (every ~10s) -> app updates GrainConfirmation screen
+        if grain_code is not None:
+            grain_id = GRAIN_CODE_MAP[grain_code]
+            device_grain_codes[sn_lower] = {
+                "code": grain_code,
+                "grain": grain_id,
+                "timestamp": time.time(),
+            }
+            socketio.emit(
+                "grain_code_update",
+                {
+                    "serial_number": device_id,
+                    "grain_code": grain_code,
+                    "grain": grain_id,
+                },
+            )
+
         if is_grain_confirmation:
             print(f"🌾 Emitting grain_confirmation_update for {device_id}")
             grain_confirmation_devices[sn_lower] = time.time()
+            current_grain = get_current_grain(sn_lower)
             socketio.emit(
                 "grain_confirmation_update",
                 {
                     "serial_number": device_id,
                     "status": "grain_confirmation",
                     "message": message_text,
+                    "grain_code": current_grain["code"] if current_grain else None,
+                    "grain": current_grain["grain"] if current_grain else None,
                 },
             )
 

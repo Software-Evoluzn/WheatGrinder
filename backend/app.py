@@ -28,6 +28,7 @@ from mqtt_client import (
     CLEANING_DONE_NAV_TTL,
     grain_confirmation_devices,
     GRAIN_CONFIRMATION_TTL,
+    get_current_grain,
 
 )
 from init_db import init_schema
@@ -310,9 +311,15 @@ def check_grain_confirmation(data):
     sn = ((data or {}).get("serial_number") or "").strip().lower()
     ts = grain_confirmation_devices.get(sn)
     if ts and (time.time() - ts) < GRAIN_CONFIRMATION_TTL:
+        current_grain = get_current_grain(sn)
         emit(
             "grain_confirmation_update",
-            {"serial_number": sn, "status": "grain_confirmation"},
+            {
+                "serial_number": sn,
+                "status": "grain_confirmation",
+                "grain_code": current_grain["code"] if current_grain else None,
+                "grain": current_grain["grain"] if current_grain else None,
+            },
             to=request.sid,
         )
     elif ts:
