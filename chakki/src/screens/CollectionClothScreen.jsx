@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -9,7 +9,6 @@ import {
 } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { io } from 'socket.io-client';
 import {
   Screen,
   MainHeader,
@@ -20,10 +19,8 @@ import {
 } from './ui';
 import { colors, spacing, radii, typography, shadows, layout } from './theme';
 import DeviceOfflineGuard from '../components/DeviceOfflineGuard';
-import { sendDeviceCommand } from '../services/deviceApi'; // <-- 1. Import sendDeviceCommand
-import IP_CONFIG from '../services/ip.json';
+import { sendDeviceCommand } from '../services/deviceApi';
 
-const API_BASE_URL = IP_CONFIG.BASE_URL;
 const BRAND_GREEN = '#7DC24d';
 
 /* -------------------------------------------------------------------------- */
@@ -109,42 +106,10 @@ const CollectionClothScreen = ({ navigation, route }) => {
   const device = route?.params?.device;
   const [submitting, setSubmitting] = useState(false);
 
-  // Socket listener for ready_to_clean_update
-  useEffect(() => {
-    if (!serialNumber) return;
+  // NOTE: the 'ready_to_clean_update' socket listener now lives in App.jsx
+  // (global, login-aware). This screen only publishes the command on NEXT.
 
-    const socket = io(API_BASE_URL, {
-      transports: ['websocket'],
-      reconnection: true,
-      reconnectionDelay: 1000,
-    });
-
-    socket.on('ready_to_clean_update', (data) => {
-      if (!data?.serial_number) return;
-
-      const incomingSN = data.serial_number.toLowerCase();
-      const currentSN = serialNumber.toLowerCase();
-
-      if (incomingSN === currentSN && data.status === 'ready_to_clean') {
-        socket.emit('clear_ready_to_clean', {
-          serial_number: data.serial_number,
-        });
-
-        if (navigation?.navigate) {
-          navigation.navigate('ReadyToInitiateSelfCleaning', {
-            serialNumber: serialNumber,
-            device: device,
-          });
-        }
-      }
-    });
-
-    return () => {
-      socket.disconnect();
-    };
-  }, [serialNumber, device, navigation]);
-
-  // 2. Publish MQTT command on NEXT tap, then navigate
+  // Publish MQTT command on NEXT tap, then navigate
   const handleNext = async () => {
     if (submitting) return;
     setSubmitting(true);

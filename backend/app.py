@@ -22,6 +22,13 @@ from mqtt_client import (
     READY_TO_CLEAN_TTL,
     start_screen_devices,
     START_FLAG_TTL,
+    self_cleaning_progress_devices,
+    SELF_CLEANING_TTL,
+    cleaning_done_nav_devices,
+    CLEANING_DONE_NAV_TTL,
+    grain_confirmation_devices,
+    GRAIN_CONFIRMATION_TTL,
+
 )
 from init_db import init_schema
 from extensions import socketio
@@ -255,6 +262,68 @@ def check_start(data):
         )
     elif ts:
         start_screen_devices.pop(sn, None)
+
+@socketio.on("check_self_cleaning_in_progress")
+def check_self_cleaning_in_progress(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    ts = self_cleaning_progress_devices.get(sn)
+    if ts and (time.time() - ts) < SELF_CLEANING_TTL:
+        emit(
+            "self_cleaning_in_progress_update",
+            {"serial_number": sn, "status": "self_cleaning_in_progress"},
+            to=request.sid,
+        )
+    elif ts:
+        self_cleaning_progress_devices.pop(sn, None)
+
+
+@socketio.on("clear_self_cleaning_in_progress")
+def clear_self_cleaning_in_progress(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    if sn:
+        self_cleaning_progress_devices.pop(sn, None)
+
+
+@socketio.on("check_cleaning_done")
+def check_cleaning_done(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    ts = cleaning_done_nav_devices.get(sn)
+    if ts and (time.time() - ts) < CLEANING_DONE_NAV_TTL:
+        emit(
+            "cleaning_done_update",
+            {"serial_number": sn, "status": "cleaning_done"},
+            to=request.sid,
+        )
+    elif ts:
+        cleaning_done_nav_devices.pop(sn, None)
+
+
+@socketio.on("clear_cleaning_done")
+def clear_cleaning_done(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    if sn:
+        cleaning_done_nav_devices.pop(sn, None)
+
+
+@socketio.on("check_grain_confirmation")
+def check_grain_confirmation(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    ts = grain_confirmation_devices.get(sn)
+    if ts and (time.time() - ts) < GRAIN_CONFIRMATION_TTL:
+        emit(
+            "grain_confirmation_update",
+            {"serial_number": sn, "status": "grain_confirmation"},
+            to=request.sid,
+        )
+    elif ts:
+        grain_confirmation_devices.pop(sn, None)
+
+
+@socketio.on("clear_grain_confirmation")
+def clear_grain_confirmation(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    if sn:
+        grain_confirmation_devices.pop(sn, None)
 
 
 # ============================================================

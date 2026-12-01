@@ -6,13 +6,20 @@ import {
   Modal,
   TouchableOpacity,
 } from 'react-native';
-import { NavigationContainer } from '@react-navigation/native';
+import {
+  NavigationContainer,
+  createNavigationContainerRef,
+} from '@react-navigation/native';
 import { io } from 'socket.io-client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import AppNavigator from './src/navigation/AppNavigator';
 import IP_CONFIG from './src/services/ip.json';
+import { sendDeviceCommand } from './src/services/deviceApi';
 
 const API_BASE_URL = IP_CONFIG.BASE_URL;
+
+// Global navigation ref — lets us navigate from outside any screen
+const navigationRef = createNavigationContainerRef();
 
 const App = () => {
   const [grainAlert, setGrainAlert] = useState({
@@ -22,31 +29,62 @@ const App = () => {
     serialNumber: '',
   });
 
-  const userSerialNumbersRef = useRef([]);
+  // Cache of the logged-in user's devices: { customerId, devices: [] }
+  const userDevicesRef = useRef({ customerId: null, devices: [] });
   const socketRef = useRef(null);
 
-  const loadUserDeviceSerials = async () => {
+  // Fetch devices for the currently logged-in user.
+  // Returns [] if nobody is logged in.
+  const loadUserDevices = async () => {
     try {
       const customerId = await AsyncStorage.getItem('customer_id');
-      if (!customerId) return;
+      if (!customerId) {
+        userDevicesRef.current = { customerId: null, devices: [] };
+        return [];
+      }
 
       const response = await fetch(`${API_BASE_URL}/customer-products/${customerId}`);
       const data = await response.json();
 
       if (response.ok && Array.isArray(data.devices)) {
-        const serials = data.devices
-          .map((d) => (d.serial_number || '').toLowerCase())
-          .filter(Boolean);
-
-        userSerialNumbersRef.current = serials;
+        userDevicesRef.current = { customerId, devices: data.devices };
+        return data.devices;
       }
     } catch (err) {
       console.log('Global device fetch error:', err);
     }
+    return userDevicesRef.current.devices;
+  };
+
+  // Find a device that belongs to the logged-in user by serial number.
+  // Returns null if user is not logged in or device isn't theirs.
+  const findUserDevice = async (serial) => {
+    // Always check login state fresh (user may log in/out after app start)
+    const customerId = await AsyncStorage.getItem('customer_id');
+    if (!customerId) {
+      userDevicesRef.current = { customerId: null, devices: [] };
+      return null;
+    }
+
+    const lookup = () =>
+      userDevicesRef.current.devices.find(
+        (d) => (d.serial_number || '').toLowerCase() === serial
+      );
+
+    // Cache belongs to a different/no user, or device not found -> refresh
+    let device =
+      userDevicesRef.current.customerId === customerId ? lookup() : null;
+
+    if (!device) {
+      await loadUserDevices();
+      device = lookup();
+    }
+
+    return device || null;
   };
 
   useEffect(() => {
-    loadUserDeviceSerials();
+    loadUserDevices();
 
     const socket = io(API_BASE_URL, {
       transports: ['websocket'],
@@ -58,20 +96,17 @@ const App = () => {
 
     socket.on('connect', () => {
       console.log('Global Socket Connected');
-      loadUserDeviceSerials();
+      loadUserDevices();
     });
 
     // Global Grain Over listener
     socket.on('grain_over_alert', async (data) => {
       if (!data?.serial_number) return;
 
-      if (userSerialNumbersRef.current.length === 0) {
-        await loadUserDeviceSerials();
-      }
-
       const incomingSN = data.serial_number.toLowerCase();
+      const device = await findUserDevice(incomingSN);
 
-      if (userSerialNumbersRef.current.includes(incomingSN)) {
+      if (device) {
         setGrainAlert({
           visible: true,
           title: data.title || 'Grain Over!',
@@ -80,6 +115,137 @@ const App = () => {
           serialNumber: data.serial_number,
         });
       }
+    });
+
+    // Global Ready-To-Clean listener (moved from CollectionClothScreen)
+    socket.on('ready_to_clean_update', async (data) => {
+      if (!data?.serial_number || data.status !== 'ready_to_clean') return;
+
+      const incomingSN = data.serial_number.toLowerCase();
+
+      // Only for a logged-in user who owns this device
+      const device = await findUserDevice(incomingSN);
+      if (!device) return;
+
+      socket.emit('clear_ready_to_clean', {
+        serial_number: data.serial_number,
+      });
+
+      // Navigate only when navigation is ready (user is inside the app)
+      if (!navigationRef.isReady()) return;
+
+      // Avoid duplicate navigation if already on the target screen
+      const currentRoute = navigationRef.getCurrentRoute();
+      if (currentRoute?.name === 'ReadyToInitiateSelfCleaning') return;
+
+      navigationRef.navigate('ReadyToInitiateSelfCleaning', {
+        serialNumber: device.serial_number,
+        device: device,
+      });
+    });
+
+    // Global "Self Cleaning in Progress" listener.
+    // Device msg: {device_id:softelF0C09A:Hello, Self Cleaning in Progress}
+    // -> publish 'selfCleaningProcess' + open CleaningProcessScreen
+    socket.on('self_cleaning_in_progress_update', async (data) => {
+      if (!data?.serial_number) return;
+
+      const incomingSN = data.serial_number.toLowerCase();
+
+      // Only for a logged-in user who owns this device
+      const device = await findUserDevice(incomingSN);
+      if (!device) return;
+
+      // Clear server flag so it isn't replayed
+      socket.emit('clear_self_cleaning_in_progress', {
+        serial_number: data.serial_number,
+      });
+
+      // Already on the cleaning screen (e.g. READY was pressed in-app):
+      // command already sent and navigation already done -> do nothing.
+      const currentRoute = navigationRef.isReady()
+        ? navigationRef.getCurrentRoute()
+        : null;
+      if (currentRoute?.name === 'CleaningProcessScreen') return;
+
+      // READY wasn't pressed in the app, so publish the command from here
+      try {
+        const res = await sendDeviceCommand(
+          device.serial_number,
+          'selfCleaningProcess'
+        );
+        if (!res?.success) {
+          console.warn('selfCleaningProcess publish failed:', res?.error);
+        }
+      } catch (err) {
+        console.warn('selfCleaningProcess publish error:', err);
+      }
+
+      if (!navigationRef.isReady()) return;
+
+      navigationRef.navigate('CleaningProcessScreen', {
+        serialNumber: device.serial_number,
+        device: device,
+        freshStart: true,
+      });
+    });
+
+    // Global "Self Cleaning is Done" listener.
+    // Device msg: {device_id:softelF0C09A:Self Cleaning is Done, Please discard contents from collection bowl}
+    // -> open SelectGrain screen
+    socket.on('cleaning_done_update', async (data) => {
+      if (!data?.serial_number) return;
+
+      const incomingSN = data.serial_number.toLowerCase();
+
+      // Only for a logged-in user who owns this device
+      const device = await findUserDevice(incomingSN);
+      if (!device) return;
+
+      // Clear server flag so it isn't replayed
+      socket.emit('clear_cleaning_done', {
+        serial_number: data.serial_number,
+      });
+
+      if (!navigationRef.isReady()) return;
+
+      // Already on SelectGrain -> avoid duplicate navigation
+      const currentRoute = navigationRef.getCurrentRoute();
+      if (currentRoute?.name === 'SelectGrain') return;
+
+      navigationRef.navigate('SelectGrain', {
+        serialNumber: device.serial_number,
+        device: device,
+      });
+    });
+
+    // Global "Do you want to Start or Change Grinding Setting" listener.
+    // Device msg: {device_id:softelF0C09A:Do you want to Start or Change Grinding Setting}
+    // -> open GrainConfirmationScreen screen
+    socket.on('grain_confirmation_update', async (data) => {
+      if (!data?.serial_number) return;
+
+      const incomingSN = data.serial_number.toLowerCase();
+
+      // Only for a logged-in user who owns this device
+      const device = await findUserDevice(incomingSN);
+      if (!device) return;
+
+      // Clear server flag so it isn't replayed
+      socket.emit('clear_grain_confirmation', {
+        serial_number: data.serial_number,
+      });
+
+      if (!navigationRef.isReady()) return;
+
+      // Already on GrainConfirmationScreen -> avoid duplicate navigation
+      const currentRoute = navigationRef.getCurrentRoute();
+      if (currentRoute?.name === 'GrainConfirmationScreen') return;
+
+      navigationRef.navigate('GrainConfirmationScreen', {
+        serialNumber: device.serial_number,
+        device: device,
+      });
     });
 
     return () => {
@@ -98,7 +264,7 @@ const App = () => {
 
   return (
     <>
-      <NavigationContainer>
+      <NavigationContainer ref={navigationRef}>
         <AppNavigator />
       </NavigationContainer>
 

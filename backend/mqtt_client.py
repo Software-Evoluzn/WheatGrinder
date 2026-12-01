@@ -18,15 +18,22 @@ cleaning_done_devices = {}
 cleaning_progress_devices = {}  # { "softelf0c097": {"progress": 70, "timestamp": ...} }
 pause_screen_devices = {}
 grain_over_devices = {}
+cleaning_done_nav_devices = {}
 
 ready_to_clean_devices={}
 start_screen_devices = {}
+
+self_cleaning_progress_devices = {}
+grain_confirmation_devices = {}  # navigate app to GrainConfirmation screen
 
 PAUSE_FLAG_TTL = 60
 CLEANING_FLAG_TTL = 60
 GRAIN_OVER_FLAG_TTL = 60
 READY_TO_CLEAN_TTL=60
 START_FLAG_TTL = 60
+SELF_CLEANING_TTL = 60
+CLEANING_DONE_NAV_TTL = 60
+GRAIN_CONFIRMATION_TTL = 60
 
 
 def update_device_status(serial_number, status):
@@ -44,6 +51,7 @@ def update_device_status(serial_number, status):
         get_db().commit()
     except Exception as e:
         print(f"[DB] status update failed: {e}")
+
 
 
 def on_connect(client, userdata, flags, rc, properties=None):
@@ -116,6 +124,10 @@ def on_message(client, userdata, msg):
 
         # <-- YE ADD KAREIN
         is_ready_to_clean = "press ready to initiate cleaning process" in payload_lower
+        is_self_cleaning_in_progress = "self cleaning in progress" in payload_lower
+        is_grain_confirmation = (
+            "start or change grinding setting" in payload_lower
+        )
 
         if is_pause_screen:
             status = "pause_screen"
@@ -129,6 +141,10 @@ def on_message(client, userdata, msg):
             status = "grain_over"
         elif is_ready_to_clean:
             status = "ready_to_clean"
+        elif is_self_cleaning_in_progress:
+            status = "self_cleaning_in_progress"
+        elif is_grain_confirmation:
+            status = "grain_confirmation"
         else:
             status = message_text.lower()
 
@@ -209,6 +225,19 @@ def on_message(client, userdata, msg):
                     "progress": 100,
                     "message": payload,
                 },
+
+              
+            )
+
+            print(f"🟢 Emitting cleaning_done_update for {device_id}")
+            cleaning_done_nav_devices[sn_lower] = time.time()
+            socketio.emit(
+                "cleaning_done_update",
+                {
+                    "serial_number": device_id,
+                    "status": "cleaning_done",
+                    "message": message_text,
+                },
             )
 
         if is_grain_over:
@@ -236,7 +265,31 @@ def on_message(client, userdata, msg):
                 },
             )
 
+        if is_self_cleaning_in_progress:
+            print(f"🧽 Emitting self_cleaning_in_progress_update for {device_id}")
+            self_cleaning_progress_devices[sn_lower] = time.time()
+            socketio.emit(
+                "self_cleaning_in_progress_update",
+                {
+                    "serial_number": device_id,
+                    "status": "self_cleaning_in_progress",
+                    "message": message_text,
+                },
+            )
+
         
+
+        if is_grain_confirmation:
+            print(f"🌾 Emitting grain_confirmation_update for {device_id}")
+            grain_confirmation_devices[sn_lower] = time.time()
+            socketio.emit(
+                "grain_confirmation_update",
+                {
+                    "serial_number": device_id,
+                    "status": "grain_confirmation",
+                    "message": message_text,
+                },
+            )
 
     except Exception as e:
         print(f"MQTT message processing error: {e}")
