@@ -1,4 +1,3 @@
-
 import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
@@ -203,44 +202,26 @@ const GRAINS = [
 // ======================================================
 
 const resolveSerialNumber = async (route) => {
-  // Priority 1: Route params
   const fromRoute = route?.params?.serialNumber;
+  if (fromRoute) return fromRoute;
 
-  if (fromRoute) {
-    return fromRoute;
-  }
-
-  // Priority 2: Stored serial number
   const stored = await AsyncStorage.getItem('serial_number');
+  if (stored) return stored;
 
-  if (stored) {
-    return stored;
-  }
-
-  // Priority 3: Fetch from backend
   const customerId =
     (await AsyncStorage.getItem('customer_id')) ||
     route?.params?.customerId;
 
   if (!customerId) {
-    throw new Error(
-      'User session not found. Please log in again.'
-    );
+    throw new Error('User session not found. Please log in again.');
   }
 
   const res = await fetchRegisteredSerialNumber(customerId);
-
-  console.log('Serial response:', res);
-
   if (!res?.success && !res?.serial_number) {
-    throw new Error(
-      res?.error || 'No registered machine found'
-    );
+    throw new Error(res?.error || 'No registered machine found');
   }
 
-  const serial =
-    res.serial_number || res.data?.serial_number;
-
+  const serial = res.serial_number || res.data?.serial_number;
   await AsyncStorage.setItem('serial_number', serial);
 
   return serial;
@@ -255,6 +236,11 @@ const SelectGrainScreen = ({ navigation, route }) => {
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [showSwipeHint, setShowSwipeHint] = useState(false);
+
+  // State for the "OTHERS" technical guidance modal
+  const [othersModalVisible, setOthersModalVisible] = useState(false);
+  const [resolvedSerialForOthers, setResolvedSerialForOthers] = useState('');
+  const [confirmingOthers, setConfirmingOthers] = useState(false);
 
   const insets = useSafeAreaInsets();
   const scrollRef = useRef(null);
@@ -317,8 +303,6 @@ const SelectGrainScreen = ({ navigation, route }) => {
   const updateSwipeHint = () => {
     const { offset, contentHeight, viewportHeight } = scrollMetrics.current;
     const remainingHeight = contentHeight - viewportHeight - Math.max(0, offset);
-
-    // Hide at the bottom; show again whenever more grains are below.
     setShowSwipeHint(viewportHeight > 0 && remainingHeight > 15);
   };
 
@@ -328,27 +312,15 @@ const SelectGrainScreen = ({ navigation, route }) => {
       contentHeight: nativeEvent.contentSize.height,
       viewportHeight: nativeEvent.layoutMeasurement.height,
     };
-
     updateSwipeHint();
   };
 
   const handleSwipePress = () => {
-    const {
-      offset,
-      viewportHeight,
-      contentHeight,
-    } = scrollMetrics.current;
-
-    const maxOffset = Math.max(
-      0,
-      contentHeight - viewportHeight
-    );
+    const { offset, viewportHeight, contentHeight } = scrollMetrics.current;
+    const maxOffset = Math.max(0, contentHeight - viewportHeight);
 
     scrollRef.current?.scrollTo({
-      y: Math.min(
-        maxOffset,
-        offset + viewportHeight * 0.65
-      ),
+      y: Math.min(maxOffset, offset + viewportHeight * 0.65),
       animated: true,
     });
   };
@@ -362,20 +334,12 @@ const SelectGrainScreen = ({ navigation, route }) => {
 
     try {
       setSending(true);
-
-      navigation.navigate(
-        'ReadyToInitiateSelfCleaning',
-        {
-          serialNumber,
-          device: route?.params?.device,
-        }
-      );
+      navigation.navigate('ReadyToInitiateSelfCleaning', {
+        serialNumber,
+        device: route?.params?.device,
+      });
     } catch (e) {
-      console.log('Clean stone error:', e);
-
-      setErrorMsg(
-        e?.message || 'Could not find registered machine'
-      );
+      setErrorMsg(e?.message || 'Could not find registered machine');
     } finally {
       setSending(false);
     }
@@ -388,10 +352,7 @@ const SelectGrainScreen = ({ navigation, route }) => {
   const handleNext = async () => {
     if (sending) return;
 
-    const grain = GRAINS.find(
-      (g) => g.id === selectedGrain
-    );
-
+    const grain = GRAINS.find((g) => g.id === selectedGrain);
     if (!grain) {
       setErrorMsg('Please select a grain.');
       return;
@@ -400,12 +361,81 @@ const SelectGrainScreen = ({ navigation, route }) => {
     setSending(true);
 
     try {
-      const serialNumber =
-        await resolveSerialNumber(route);
+      const activeSerial = await resolveSerialNumber(route);
+
+      // SPECIAL FLOW FOR "OTHERS":
+      // 1. Publish userChoiceOptionSelectAlert
+      // 2. Show the technical guidance modal
+      if (grain.id === 'others') {
+        const alertRes = await sendDeviceCommand(
+          activeSerial,
+          'userChoiceOptionSelectAlert'
+        );
+
+        const isAlertSuccess =
+          alertRes?.success ||
+          alertRes?.status === 'success' ||
+          alertRes?.status === 200;
+
+        if (!isAlertSuccess) {
+          throw new Error(
+            alertRes?.error ||
+              alertRes?.message ||
+              'Could not trigger option alert on machine'
+          );
+        }
+
+        setResolvedSerialForOthers(activeSerial);
+        setOthersModalVisible(true);
+        return;
+      }
+
+      // STANDARD FLOW FOR ALL OTHER GRAINS
+      const res = await sendDeviceCommand(activeSerial, grain.command);
+
+      const isSuccess =
+        res?.success ||
+        res?.status === 'success' ||
+        res?.status === 200;
+
+      if (!isSuccess) {
+        throw new Error(
+          res?.error ||
+            res?.message ||
+            'Could not send grain selection to machine'
+        );
+      }
+
+      const grainConfig = getGrainConfig(grain.id);
+
+      navigation.navigate('GrainConfirmationScreen', {
+        serialNumber: activeSerial,
+        grain: grain.id,
+        grainCommand: grain.command,
+        texture: grainConfig.default,
+      });
+    } catch (e) {
+      setErrorMsg(e.message || 'Network error, please try again.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // ====================================================
+  // OTHERS MODAL "OKAY" HANDLER
+  // ====================================================
+
+  const handleOthersOkay = async () => {
+    if (confirmingOthers) return;
+    setConfirmingOthers(true);
+
+    try {
+      const activeSerial =
+        resolvedSerialForOthers || (await resolveSerialNumber(route));
 
       const res = await sendDeviceCommand(
-        serialNumber,
-        grain.command
+        activeSerial,
+        'startSetTextureSetFlowRateScreen'
       );
 
       const isSuccess =
@@ -416,25 +446,27 @@ const SelectGrainScreen = ({ navigation, route }) => {
       if (!isSuccess) {
         throw new Error(
           res?.error ||
-          res?.message ||
-          'Could not send grain selection to machine'
+            res?.message ||
+            'Could not proceed to texture & flow rate setup'
         );
       }
 
-      const grainConfig = getGrainConfig(grain.id);
+      const othersGrain = GRAINS.find((g) => g.id === 'others');
+      const grainConfig = getGrainConfig('others');
+
+      setOthersModalVisible(false);
 
       navigation.navigate('GrainConfirmationScreen', {
-        serialNumber,
-        grain: grain.id,
-        grainCommand: grain.command,
+        serialNumber: activeSerial,
+        grain: 'others',
+        grainCommand: othersGrain?.command || 'other',
         texture: grainConfig.default,
       });
     } catch (e) {
-      setErrorMsg(
-        e.message || 'Network error, please try again.'
-      );
+      setOthersModalVisible(false);
+      setErrorMsg(e.message || 'Network error, please try again.');
     } finally {
-      setSending(false);
+      setConfirmingOthers(false);
     }
   };
 
@@ -450,21 +482,17 @@ const SelectGrainScreen = ({ navigation, route }) => {
       />
 
       {/* HEADER */}
-
       <MainHeader
         greeting="Machine Setup"
         title="Select Grain"
         onBack={
-          navigation?.goBack
-            ? () => navigation.goBack()
-            : undefined
+          navigation?.goBack ? () => navigation.goBack() : undefined
         }
         backButtonStyle={styles.backButton}
         right={<HeaderMenu />}
       />
 
       {/* SCROLLABLE GRAIN LIST */}
-
       <View style={styles.scrollWrapper}>
         <ScrollView
           ref={scrollRef}
@@ -476,7 +504,6 @@ const SelectGrainScreen = ({ navigation, route }) => {
           onLayout={(event) => {
             scrollMetrics.current.viewportHeight =
               event.nativeEvent.layout.height;
-
             updateSwipeHint();
           }}
           onContentSizeChange={(width, height) => {
@@ -484,21 +511,16 @@ const SelectGrainScreen = ({ navigation, route }) => {
             updateSwipeHint();
           }}
         >
-          <Text style={styles.heading}>
-            Choose a grain to grind
-          </Text>
+          <Text style={styles.heading}>Choose a grain to grind</Text>
 
           <View style={styles.grid}>
             {GRAINS.map((item) => {
-              const isSelected =
-                selectedGrain === item.id;
+              const isSelected = selectedGrain === item.id;
 
               return (
                 <Pressable
                   key={item.id}
-                  onPress={() =>
-                    setSelectedGrain(item.id)
-                  }
+                  onPress={() => setSelectedGrain(item.id)}
                   disabled={sending}
                   accessibilityRole="button"
                   accessibilityState={{
@@ -522,8 +544,7 @@ const SelectGrainScreen = ({ navigation, route }) => {
                         source={item.image}
                         style={[
                           styles.thumb,
-                          item.id === 'wheat' &&
-                          styles.wheatThumb,
+                          item.id === 'wheat' && styles.wheatThumb,
                         ]}
                         resizeMode="contain"
                       />
@@ -543,11 +564,7 @@ const SelectGrainScreen = ({ navigation, route }) => {
 
                   {isSelected && (
                     <View style={styles.checkDot}>
-                      <Feather
-                        name="check"
-                        size={12}
-                        color="#FFFFFF"
-                      />
+                      <Feather name="check" size={12} color="#FFFFFF" />
                     </View>
                   )}
                 </Pressable>
@@ -556,65 +573,55 @@ const SelectGrainScreen = ({ navigation, route }) => {
           </View>
         </ScrollView>
 
-      {/* FLOATING TRANSPARENT SWIPE-UP INDICATOR */}
-
-      <View pointerEvents="box-none" style={styles.swipeHintContainer}>
-        {showSwipeHint && (
-          <Pressable
-            onPress={handleSwipePress}
-            accessibilityRole="button"
-            accessibilityLabel="Scroll to more grains"
-            style={({ pressed }) => [
-              styles.swipeHint,
-              pressed && { opacity: 0.6 },
-            ]}
-          >
-            <Animated.View
-              style={{
-                opacity: swipeOpacity,
-                transform: [
-                  { translateY: swipeTranslateY },
-                  { scale: swipeScale },
-                ],
-              }}
+        {/* FLOATING TRANSPARENT SWIPE-UP INDICATOR */}
+        <View pointerEvents="box-none" style={styles.swipeHintContainer}>
+          {showSwipeHint && (
+            <Pressable
+              onPress={handleSwipePress}
+              accessibilityRole="button"
+              accessibilityLabel="Scroll to more grains"
+              style={({ pressed }) => [
+                styles.swipeHint,
+                pressed && { opacity: 0.6 },
+              ]}
             >
-              <Feather
-                name="chevrons-up"
-                size={32}
-                color="rgba(48, 48, 54, 0.78)"
-                style={styles.swipeIcon}
-              />
-            </Animated.View>
-            <Text style={styles.swipeHintText}>SWIPE UP</Text>
-          </Pressable>
-        )}
-      </View>
-
+              <Animated.View
+                style={{
+                  opacity: swipeOpacity,
+                  transform: [
+                    { translateY: swipeTranslateY },
+                    { scale: swipeScale },
+                  ],
+                }}
+              >
+                <Feather
+                  name="chevrons-up"
+                  size={32}
+                  color="rgba(48, 48, 54, 0.78)"
+                  style={styles.swipeIcon}
+                />
+              </Animated.View>
+              <Text style={styles.swipeHintText}>SWIPE UP</Text>
+            </Pressable>
+          )}
+        </View>
       </View>
 
       {/* BOTTOM BUTTONS */}
-      {/* lift={0} removes the default extra 80dp padding */}
-
       <BottomActionBar
         lift={0}
         divider={false}
         style={[
           styles.bottomBar,
-          {
-            paddingBottom: insets.bottom + 8,
-          },
+          { paddingBottom: insets.bottom + 8 },
         ]}
       >
         <View style={styles.actions}>
-          {/* PURPLE CLEAN STONE BUTTON */}
-
           <Pressable
             onPress={handleCleanStone}
             disabled={sending}
             accessibilityRole="button"
-            accessibilityState={{
-              disabled: sending,
-            }}
+            accessibilityState={{ disabled: sending }}
             style={({ pressed }) => [
               styles.cleanStoneButton,
               pressed && { opacity: 0.85 },
@@ -630,8 +637,6 @@ const SelectGrainScreen = ({ navigation, route }) => {
             </Text>
           </Pressable>
 
-          {/* GREEN NEXT BUTTON */}
-
           <PrimaryButton
             title={sending ? 'SENDING...' : 'NEXT'}
             icon="arrow-right"
@@ -645,10 +650,69 @@ const SelectGrainScreen = ({ navigation, route }) => {
         </View>
       </BottomActionBar>
 
-      {/* POWERED BY EVOLUZN FOOTER REMOVED */}
+      {/* OTHERS MANUAL SETTINGS GUIDANCE CARD MODAL */}
+      <Modal
+        transparent
+        visible={othersModalVisible}
+        animationType="fade"
+        onRequestClose={() => {
+          if (!confirmingOthers) setOthersModalVisible(false);
+        }}
+      >
+        <View style={styles.guidanceOverlay}>
+          <View style={styles.guidanceCard}>
+            <View style={styles.guidanceIconWrap}>
+              <Feather
+                name="file-text"
+                size={34}
+                color={BRAND_PURPLE}
+              />
+            </View>
+
+            <View style={styles.guidanceBulletRow}>
+              <Feather
+                name="check-square"
+                size={20}
+                color={BRAND_PURPLE}
+                style={styles.guidanceBulletIcon}
+              />
+              <Text style={styles.guidanceBulletText}>
+                We recommend using the Predefined Settings only
+              </Text>
+            </View>
+
+            <View style={styles.guidanceBulletRow}>
+              <Feather
+                name="check-square"
+                size={20}
+                color={BRAND_PURPLE}
+                style={styles.guidanceBulletIcon}
+              />
+              <Text style={styles.guidanceBulletText}>
+                Please Use these Manual User Settings Carefully under Technical Guidance
+              </Text>
+            </View>
+
+            <Pressable
+              onPress={handleOthersOkay}
+              disabled={confirmingOthers}
+              accessibilityRole="button"
+              accessibilityLabel="Okay"
+              style={({ pressed }) => [
+                styles.guidanceOkayButton,
+                pressed && { opacity: 0.85 },
+                confirmingOthers && { opacity: 0.6 },
+              ]}
+            >
+              <Text style={styles.guidanceOkayText}>
+                {confirmingOthers ? 'PLEASE WAIT...' : 'OKAY'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
 
       {/* ERROR DIALOG */}
-
       <AppDialog
         visible={!!errorMsg}
         onClose={() => setErrorMsg('')}
@@ -671,8 +735,6 @@ export default SelectGrainScreen;
 const CARD_GAP = 12;
 
 const styles = StyleSheet.create({
-  // HEADER MENU
-
   menuOverlay: {
     flex: 1,
     backgroundColor: 'transparent',
@@ -713,8 +775,6 @@ const styles = StyleSheet.create({
     borderColor: BRAND_PURPLE,
   },
 
-  // SCROLL AREA
-
   scrollWrapper: {
     flex: 1,
     minHeight: 0,
@@ -739,8 +799,6 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
     marginBottom: spacing.xl,
   },
-
-  // GRAIN CARDS
 
   grid: {
     flexDirection: 'row',
@@ -816,8 +874,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
-  // TRANSPARENT SWIPE INDICATOR
-
   swipeHintContainer: {
     position: 'absolute',
     left: 0,
@@ -854,8 +910,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  // COMPACT BOTTOM ACTION BAR
-
   bottomBar: {
     paddingTop: 12,
     paddingHorizontal: 20,
@@ -873,8 +927,6 @@ const styles = StyleSheet.create({
     marginBottom: 0,
     paddingBottom: 0,
   },
-
-  // PURPLE CLEAN STONE BUTTON
 
   cleanStoneButton: {
     flex: 1,
@@ -895,8 +947,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  // GREEN NEXT BUTTON
-
   nextButtonWrapper: {
     flex: 1,
     minWidth: 0,
@@ -906,5 +956,71 @@ const styles = StyleSheet.create({
     backgroundColor: BRAND_GREEN,
     minHeight: 54,
     paddingHorizontal: 8,
+  },
+
+  // OTHERS GUIDANCE MODAL STYLES
+  guidanceOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+
+  guidanceCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: colors.surface,
+    borderRadius: radii.xl || 18,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 24,
+    paddingHorizontal: 22,
+    ...shadows.card,
+  },
+
+  guidanceIconWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 18,
+  },
+
+  guidanceBulletRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 14,
+  },
+
+  guidanceBulletIcon: {
+    marginRight: 10,
+    marginTop: 2,
+  },
+
+  guidanceBulletText: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    lineHeight: 23,
+  },
+
+  guidanceOkayButton: {
+    alignSelf: 'center',
+    minWidth: 160,
+    minHeight: 48,
+    backgroundColor: '#1E8E7E',
+    borderRadius: radii.md || 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+    paddingVertical: 12,
+    marginTop: 12,
+  },
+
+  guidanceOkayText: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: 0.8,
   },
 });
