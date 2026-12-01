@@ -17,7 +17,7 @@ import { colors, spacing, radii, typography, shadows, layout } from './theme';
 import IP_CONFIG from '../services/ip.json';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MainHeader, Eyebrow, StatusBadge, PrimaryButton, PillButton, IconButton } from './ui';
-
+import { sendDeviceCommand } from '../services/deviceApi';
 const BRAND_GREEN = '#7DC24d';
 const ADD_PRODUCT_PURPLE = '#55327A';
 const API_BASE_URL = IP_CONFIG.BASE_URL;
@@ -27,6 +27,7 @@ const HomeScreen = ({ navigation, route }) => {
 
     const [devices, setDevices] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [connectingSerial, setConnectingSerial] = useState(null);
     const [refreshing, setRefreshing] = useState(false);
     const socketRef = useRef(null);
 
@@ -120,7 +121,7 @@ const HomeScreen = ({ navigation, route }) => {
         fetchUserDevices(true);
     };
 
-    const handleControlDevice = (item) => {
+    const handleControlDevice = async (item) => {
         if (item.status !== 'online') {
             Alert.alert(
                 'Device Offline',
@@ -128,10 +129,27 @@ const HomeScreen = ({ navigation, route }) => {
             );
             return;
         }
-        navigation.navigate('CollectionCloth', {
-            device: item,
-            serialNumber: item.serial_number,
-        });
+
+        // Double tap se command do baar na jaye
+        if (connectingSerial) return;
+        setConnectingSerial(item.serial_number);
+
+        try {
+            const res = await sendDeviceCommand(item.serial_number, 'pleaseEnsureCollectionScreen');
+
+            if (!res?.success) {
+                throw new Error(res?.error || 'Could not send command to machine');
+            }
+
+            navigation.navigate('CollectionCloth', {
+                device: item,
+                serialNumber: item.serial_number,
+            });
+        } catch (e) {
+            Alert.alert("Couldn't connect to device", e.message);
+        } finally {
+            setConnectingSerial(null);
+        }
     };
 
     const renderDeviceItem = ({ item }) => {
@@ -198,7 +216,7 @@ const HomeScreen = ({ navigation, route }) => {
                         </View>
 
                         <PrimaryButton
-                            title="CONTROL DEVICE"
+                            title={connectingSerial === item.serial_number ? 'CONNECTING...' : 'CONTROL DEVICE'}
                             icon="arrow-right"
                             onPress={() => handleControlDevice(item)}
                             style={{ marginTop: spacing.lg }}
@@ -245,7 +263,7 @@ const HomeScreen = ({ navigation, route }) => {
                     data={devices}
                     keyExtractor={(item) => item.id.toString()}
                     renderItem={renderDeviceItem}
-                    extraData={devices}
+                    extraData={[devices , connectingSerial]}
                     contentContainerStyle={styles.scrollContent}
                     showsVerticalScrollIndicator={false}
                     refreshControl={

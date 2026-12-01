@@ -8,6 +8,8 @@ ALLOWED_COMMANDS = {
     "selfCleaningProcess", "startGrinding", "pauseGrinding",
     "previouseGrindingStart", "QRScanned","forwordButton","backButton",
     "textureButtonFromStartPauseTextureScreen",
+    "pleaseEnsureCollectionScreen","pressReadyToSelfCleaningProcess",
+    "okayButtonFormSelfCleaningDone",
     "wheat", "chanaDal", "rice", "ragi", "jowar",
     "bajra", "other", "masala", "fada",
 }

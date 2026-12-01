@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, Pressable } from 'react-native';
+import React, { useState, useCallback } from 'react';
+import { StyleSheet, Text, View, Pressable, BackHandler } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import Feather from 'react-native-vector-icons/Feather';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Screen, MainHeader, AppDialog } from './ui';
@@ -89,16 +90,29 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Clear the highlighted card when the user comes back to this screen
-  useEffect(() => {
-    const unsubscribe = navigation?.addListener?.('focus', () => setSelectedOption(null));
-    return unsubscribe;
-  }, [navigation]);
+  // Always navigate directly to SelectGrain screen
+  const handleBack = useCallback(() => {
+    navigation.navigate('SelectGrain', { serialNumber });
+  }, [navigation, serialNumber]);
 
-  const handleBack = () => {
-    if (navigation?.canGoBack?.()) navigation.goBack();
-    else navigation.navigate('SelectGrain', { serialNumber });
-  };
+  // Clear highlighted card & intercept Android hardware back button ONLY when this screen is focused
+  useFocusEffect(
+    useCallback(() => {
+      setSelectedOption(null);
+
+      const onHardwareBackPress = () => {
+        handleBack();
+        return true;
+      };
+
+      const backHandler = BackHandler.addEventListener(
+        'hardwareBackPress',
+        onHardwareBackPress
+      );
+
+      return () => backHandler.remove();
+    }, [handleBack])
+  );
 
   const handleStartProcess = async () => {
     if (sending) return;
@@ -115,14 +129,11 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
 
       // Publish forwardButton via your backend /api/mqtt/publish endpoint
       // Adjust extraPayload and subTopic if your backend/firmware expects specific fields
+      const forwordRes = await sendDeviceCommand(serial, 'forwordButton', {}, 'control');
 
-
-     const forwordRes = await sendDeviceCommand(serial, 'forwordButton', {}, 'control');
-
-     if (!forwordRes?.success) {
+      if (!forwordRes?.success) {
         console.warn('forwordButton MQTT publish failed:', forwordRes?.error);
       }
-
 
       navigation.navigate('MillingControlScreen', {
         grain: grainId,              // id, used by SetGrindTexture / getGrainConfig
@@ -131,7 +142,7 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
         textureValue: textureLevel,  // numeric level
         flowRate,                    // numeric flow rate (only set for "others")
         serialNumber: serial,
-        waitForStart: true,       // machine is already running
+        waitForStart: true,          // machine is already running
       });
     } catch (e) {
       setSelectedOption(null);
@@ -142,34 +153,35 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
   };
 
   const handleSetTexture = async () => {
-  if (sending) return;
-  setSelectedOption('texture');
-  setSending(true);
+    if (sending) return;
+    setSelectedOption('texture');
+    setSending(true);
 
-  try {
-    const serial = await resolveSerialNumber(route);
-    const res = await sendDeviceCommand(serial, 'textureButtonFromStartPauseTextureScreen', {}, 'control');
+    try {
+      const serial = await resolveSerialNumber(route);
+      const res = await sendDeviceCommand(serial, 'textureButtonFromStartPauseTextureScreen', {}, 'control');
 
-    if (!res?.success) {
-      throw new Error(res?.error || 'Could not send texture command to machine');
+      if (!res?.success) {
+        throw new Error(res?.error || 'Could not send texture command to machine');
+      }
+
+      navigation.navigate('SetGrindTexture', {
+        grain: grainId,
+        grainId,
+        grainName,
+        textureValue: textureLevel,
+        flowRate,                      // keep flow rate so it isn't lost
+        serialNumber: serial,
+        fromMilling: false,
+      });
+    } catch (e) {
+      setSelectedOption(null);
+      setErrorMsg(e.message);
+    } finally {
+      setSending(false);
     }
+  };
 
-    navigation.navigate('SetGrindTexture', {
-      grain: grainId,
-      grainId,
-      grainName,
-      textureValue: textureLevel,
-      flowRate,                      // keep flow rate so it isn't lost
-      serialNumber: serial,
-      fromMilling: false,
-    });
-  } catch (e) {
-    setSelectedOption(null);
-    setErrorMsg(e.message);
-  } finally {
-    setSending(false);
-  }
-};
   const handleSetFlowRate = () => {
     if (sending) return;
 

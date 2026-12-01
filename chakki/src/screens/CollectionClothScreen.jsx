@@ -20,6 +20,7 @@ import {
 } from './ui';
 import { colors, spacing, radii, typography, shadows, layout } from './theme';
 import DeviceOfflineGuard from '../components/DeviceOfflineGuard';
+import { sendDeviceCommand } from '../services/deviceApi'; // <-- 1. Import sendDeviceCommand
 import IP_CONFIG from '../services/ip.json';
 
 const API_BASE_URL = IP_CONFIG.BASE_URL;
@@ -104,9 +105,9 @@ const ClothHero = () => (
 );
 
 const CollectionClothScreen = ({ navigation, route }) => {
-  // Extract the serialNumber (or entire device object) from route params
   const serialNumber = route?.params?.serialNumber || route?.params?.device?.serial_number;
   const device = route?.params?.device;
+  const [submitting, setSubmitting] = useState(false);
 
   // Socket listener for ready_to_clean_update
   useEffect(() => {
@@ -143,18 +144,35 @@ const CollectionClothScreen = ({ navigation, route }) => {
     };
   }, [serialNumber, device, navigation]);
 
-  const handleNext = () => {
-    if (navigation?.navigate) {
-      navigation.navigate('ReadyToInitiateSelfCleaning', {
-        serialNumber: serialNumber,
-        device: device,
-      });
+  // 2. Publish MQTT command on NEXT tap, then navigate
+  const handleNext = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+
+    try {
+      if (serialNumber) {
+        const res = await sendDeviceCommand(
+          serialNumber,
+          'pressReadyToSelfCleaningProcess'
+        );
+        if (!res?.success) {
+          console.warn('MQTT publish failed:', res?.error);
+        }
+      }
+
+      if (navigation?.navigate) {
+        navigation.navigate('ReadyToInitiateSelfCleaning', {
+          serialNumber: serialNumber,
+          device: device,
+        });
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
     <Screen background={colors.background}>
-      {/* Header matches the flow screens: back + greeting/title + static menu. */}
       <DeviceOfflineGuard navigation={navigation} serialNumber={serialNumber} />
 
       <MainHeader
@@ -164,7 +182,6 @@ const CollectionClothScreen = ({ navigation, route }) => {
         right={<HeaderMenu />}
       />
 
-      {/* Hero illustration -> title -> supporting text */}
       <View style={styles.content}>
         <ClothHero />
 
@@ -177,6 +194,7 @@ const CollectionClothScreen = ({ navigation, route }) => {
           title="NEXT"
           icon="arrow-right"
           onPress={handleNext}
+          disabled={submitting}
           buttonStyle={styles.nextButton}
         />
       </BottomActionBar>
@@ -187,7 +205,6 @@ const CollectionClothScreen = ({ navigation, route }) => {
 export default CollectionClothScreen;
 
 const styles = StyleSheet.create({
-  // Overflow menu
   menuOverlay: {
     flex: 1,
     backgroundColor: 'transparent',
@@ -218,15 +235,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.textPrimary,
   },
-
   content: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.xxl,
   },
-
-  // Hero
   hero: {
     width: 200,
     height: 200,
@@ -237,7 +251,6 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-
   title: {
     fontSize: 22,
     fontWeight: '800',

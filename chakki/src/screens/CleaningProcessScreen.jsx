@@ -8,6 +8,7 @@ import {
   Easing,
   Modal,
   Pressable,
+  TouchableOpacity, // <-- Add this
   BackHandler,
 } from 'react-native';
 
@@ -15,6 +16,7 @@ import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import io from 'socket.io-client';
 import IP_CONFIG from '../services/ip.json';
+import { sendDeviceCommand } from '../services/deviceApi'; // <-- 1. Import sendDeviceCommand
 import DeviceOfflineGuard from '../components/DeviceOfflineGuard';
 
 import {
@@ -297,6 +299,8 @@ const CleaningProcessScreen = ({ navigation, route }) => {
   const [phase, setPhase] = useState('progress');
   const [progress, setProgress] = useState(0);
 
+  const [submitting, setSubmitting] = useState(false);
+
   const checkScale = useRef(
     new Animated.Value(0)
   ).current;
@@ -485,33 +489,49 @@ const CleaningProcessScreen = ({ navigation, route }) => {
   /* Manual NEXT Button Navigation                                            */
   /* ------------------------------------------------------------------------ */
 
-  const handleNext = () => {
+  const handleNext = async () => {
     if (
       phase !== 'done' ||
-      allowNavigationRef.current
+      allowNavigationRef.current ||
+      submitting
     ) {
       return;
     }
 
-    allowNavigationRef.current = true;
+    setSubmitting(true);
 
-    setBackWarningOpen(false);
+    try {
+      if (serialNumber) {
+        const res = await sendDeviceCommand(
+          serialNumber,
+          'okayButtonFormSelfCleaningDone'
+        );
+        if (!res?.success) {
+          console.warn('MQTT publish failed:', res?.error);
+        }
+      }
 
-    const targetParams = {
-      serialNumber,
-      device,
-    };
+      allowNavigationRef.current = true;
+      setBackWarningOpen(false);
 
-    if (navigation?.replace) {
-      navigation.replace(
-        NEXT_ROUTE,
-        targetParams
-      );
-    } else if (navigation?.navigate) {
-      navigation.navigate(
-        NEXT_ROUTE,
-        targetParams
-      );
+      const targetParams = {
+        serialNumber,
+        device,
+      };
+
+      if (navigation?.replace) {
+        navigation.replace(
+          NEXT_ROUTE,
+          targetParams
+        );
+      } else if (navigation?.navigate) {
+        navigation.navigate(
+          NEXT_ROUTE,
+          targetParams
+        );
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -563,31 +583,25 @@ const CleaningProcessScreen = ({ navigation, route }) => {
 
         {/* Green NEXT Button */}
 
-        <BottomActionBar
-          lift={0}
-          divider={false}
-          style={styles.doneBottomBar}
-        >
-          <Pressable
+        <BottomActionBar lift={0} divider={false} style={styles.doneBottomBar}>
+          <TouchableOpacity
+            activeOpacity={0.85}
             onPress={handleNext}
+            disabled={submitting}
             accessibilityRole="button"
             accessibilityLabel="Next, select grain"
-            style={({ pressed }) => [
-              styles.nextButton,
-              pressed && styles.nextButtonPressed,
-            ]}
+            style={[styles.nextButton, submitting && styles.nextButtonDisabled]}
           >
             <Text style={styles.nextButtonText}>
-              NEXT
+              {submitting ? 'SENDING...' : 'NEXT'}
             </Text>
-
             <Feather
               name="arrow-right"
               size={22}
               color="#FFFFFF"
               style={styles.nextButtonIcon}
             />
-          </Pressable>
+          </TouchableOpacity>
         </BottomActionBar>
 
         {/* Completed Screen Back Warning */}
