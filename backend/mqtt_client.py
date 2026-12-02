@@ -7,9 +7,9 @@ from database import get_cursor, get_db
 from extensions import socketio
 
 MQTT_BROKER = "evoluzn.org"
-MQTT_PORT = 18889
+MQTT_PORT = 18889 
 MQTT_USERNAME = "evzin_led"
-MQTT_PASSWORD = "63I9YhMaXpa49Eb"
+MQTT_PASSWORD = "63I9YhMaXpa49Eb"                                                                                                                                 
 
 global_client = None
 
@@ -26,9 +26,11 @@ start_screen_devices = {}
 self_cleaning_progress_devices = {}
 grain_confirmation_devices = {}  # navigate app to GrainConfirmation screen
 
-# Latest grain reported by the device in its periodic status message
-# {device_id:softelF0C09A:1.0.0:8:0:0:6}  -> last number = grain code
-device_grain_codes = {}  # { "softelf0c09a": {"code": 6, "grain": "bajra", "timestamp": ...} }
+# Latest grain + texture reported by the device in its periodic status message
+# {device_id:softelF0C09A:1.0.0:7:0:0:2}
+#                               |       `-- last number = grain code (2 = chana_dal)
+#                               `---------- first number = texture level (7)
+device_grain_codes = {}  # { "softelf0c09a": {"code": 2, "grain": "chana_dal", "texture": 7, "timestamp": ...} }
 
 # grain code (from device)  ->  grain id (used by the app)
 GRAIN_CODE_MAP = {
@@ -153,15 +155,21 @@ def on_message(client, userdata, msg):
         is_self_cleaning_in_progress = "self cleaning in progress" in payload_lower
         is_grain_confirmation = (
             "start or change grinding setting" in payload_lower
+            or "start or change texture screen" in payload_lower
         )
 
-        # Periodic status e.g. "1.0.0:8:0:0:6" -> last number is the grain code
+        # Periodic status e.g. "1.0.0:7:0:0:2"
+        #   1st number after version = texture level, last number = grain code
         grain_code = None
-        hb = re.match(r"^\s*\d+(?:\.\d+)*:\d+:\d+:\d+:(\d+)\s*$", message_text)
+        grain_texture = None
+        hb = re.match(
+            r"^\s*\d+(?:\.\d+)*:(\d+):\d+:\d+:(\d+)\s*$", message_text
+        )
         if hb:
-            code = int(hb.group(1))
+            code = int(hb.group(2))
             if code in GRAIN_CODE_MAP:
                 grain_code = code
+                grain_texture = int(hb.group(1))
 
         if is_pause_screen:
             status = "pause_screen"
@@ -319,6 +327,7 @@ def on_message(client, userdata, msg):
             device_grain_codes[sn_lower] = {
                 "code": grain_code,
                 "grain": grain_id,
+                "texture": grain_texture,
                 "timestamp": time.time(),
             }
             socketio.emit(
@@ -327,6 +336,7 @@ def on_message(client, userdata, msg):
                     "serial_number": device_id,
                     "grain_code": grain_code,
                     "grain": grain_id,
+                    "texture": grain_texture,
                 },
             )
 
@@ -342,6 +352,7 @@ def on_message(client, userdata, msg):
                     "message": message_text,
                     "grain_code": current_grain["code"] if current_grain else None,
                     "grain": current_grain["grain"] if current_grain else None,
+                    "texture": current_grain["texture"] if current_grain else None,
                 },
             )
 

@@ -20,6 +20,10 @@ import { getGrainConfig } from './src/services/grainLevels';
 
 const API_BASE_URL = IP_CONFIG.BASE_URL;
 
+// How long GrainConfirmationScreen shows its "Syncing with machine" loader
+// while waiting for fresh grain/texture values from the device.
+const SYNC_TIMEOUT_MS = 6000;
+
 // Global navigation ref — lets us navigate from outside any screen
 const navigationRef = createNavigationContainerRef();
 
@@ -36,14 +40,26 @@ const GRAIN_COMMANDS = {
   fada: 'fada',
 };
 
-// Same params SelectGrainScreen passes to GrainConfirmationScreen
-const buildGrainParams = (grainId) => {
+// Params for GrainConfirmationScreen (same shape SelectGrainScreen passes),
+// using the grain + texture level currently set on the machine.
+const buildGrainParams = (grainId, deviceTexture) => {
   if (!grainId || !GRAIN_COMMANDS[grainId]) return {};
   const cfg = getGrainConfig(grainId);
+
+  const t = Number(deviceTexture);
+  const hasTexture =
+    deviceTexture !== null &&
+    deviceTexture !== undefined &&
+    Number.isFinite(t) &&
+    t >= (cfg?.min ?? -Infinity) &&
+    t <= (cfg?.max ?? Infinity);
+
   return {
     grain: grainId,
     grainCommand: GRAIN_COMMANDS[grainId],
-    texture: cfg?.default,
+    texture: hasTexture ? t : cfg?.default,
+    // device texture different from the grain's default -> "Selected Texture"
+    isTextureCustomized: hasTexture && t !== cfg?.default,
   };
 };
 
@@ -59,8 +75,37 @@ const App = () => {
   const userDevicesRef = useRef({ customerId: null, devices: [] });
   const socketRef = useRef(null);
 
-  // Latest grain id reported by each device: { 'softelf0c09a': 'bajra' }
+  // Latest grain + texture reported by each device:
+  // { 'softelf0c09a': { grain: 'chana_dal', texture: 7 } }
   const deviceGrainRef = useRef({});
+
+  // "Syncing with machine" loader on GrainConfirmationScreen
+  const syncTimersRef = useRef({});
+
+  const setSyncing = (sn, value) => {
+    if (!navigationRef.isReady()) return;
+    const route = navigationRef.getCurrentRoute();
+    if (route?.name !== 'GrainConfirmationScreen') return;
+    if ((route.params?.serialNumber || '').toLowerCase() !== sn) return;
+
+    navigationRef.dispatch({
+      ...CommonActions.setParams({ deviceSyncing: value }),
+      source: route.key,
+    });
+  };
+
+  const startSyncing = (sn) => {
+    clearTimeout(syncTimersRef.current[sn]);
+    syncTimersRef.current[sn] = setTimeout(() => {
+      delete syncTimersRef.current[sn];
+      setSyncing(sn, false);
+    }, SYNC_TIMEOUT_MS);
+  };
+
+  const stopSyncing = (sn) => {
+    clearTimeout(syncTimersRef.current[sn]);
+    delete syncTimersRef.current[sn];
+  };
 
   // Fetch devices for the currently logged-in user.
   // Returns [] if nobody is logged in.
@@ -267,32 +312,48 @@ const App = () => {
 
       if (!navigationRef.isReady()) return;
 
-      // Already on GrainConfirmationScreen -> avoid duplicate navigation
+      // Already on GrainConfirmationScreen -> no navigation needed; the device
+      // display changed again, so show the loader until fresh values arrive
+      // ('grain_code_update' below applies them).
       const currentRoute = navigationRef.getCurrentRoute();
-      if (currentRoute?.name === 'GrainConfirmationScreen') return;
+      if (currentRoute?.name === 'GrainConfirmationScreen') {
+        startSyncing(incomingSN);
+        setSyncing(incomingSN, true);
+        return;
+      }
 
-      // Grain currently selected on the machine (from its 10s status message)
-      const grainId = data.grain || deviceGrainRef.current[incomingSN];
+      // Grain + texture currently set on the machine (from its 10s status message)
+      const latest = deviceGrainRef.current[incomingSN] || {};
+      const grainId = data.grain || latest.grain;
+      const texture = data.texture ?? latest.texture;
 
       navigationRef.navigate('GrainConfirmationScreen', {
         serialNumber: device.serial_number,
         device: device,
-        ...buildGrainParams(grainId),
+        ...buildGrainParams(grainId, texture),
+        deviceSyncing: true, // loader until the next status message arrives
       });
+
+      startSyncing(incomingSN);
     });
 
-    // Live grain sync: device sends {device_id:<sn>:1.0.0:8:0:0:<grainCode>}
-    // every ~10s. If the grain changes on the machine while the user is on
-    // GrainConfirmationScreen, update that screen's grain/texture params.
+    // Live sync: device sends {device_id:<sn>:1.0.0:<texture>:0:0:<grainCode>}
+    // every ~10s. If grain or texture changes on the machine while the user is
+    // on GrainConfirmationScreen, update that screen's params.
     socket.on('grain_code_update', (data) => {
       if (!data?.serial_number || !data.grain) return;
 
       const sn = data.serial_number.toLowerCase();
-      const prevGrain = deviceGrainRef.current[sn];
-      deviceGrainRef.current[sn] = data.grain;
+      const prev = deviceGrainRef.current[sn];
+      const next = { grain: data.grain, texture: data.texture };
+      deviceGrainRef.current[sn] = next;
 
-      // First reading, or grain unchanged since the last status message
-      if (prevGrain === undefined || prevGrain === data.grain) return;
+      // First reading -> nothing to compare with
+      if (!prev) return;
+
+      const grainChanged = prev.grain !== next.grain;
+      const textureChanged = prev.texture !== next.texture;
+      if (!grainChanged && !textureChanged) return;
 
       if (!navigationRef.isReady()) return;
 
@@ -301,15 +362,36 @@ const App = () => {
 
       const routeSN = (route.params?.serialNumber || '').toLowerCase();
       if (routeSN !== sn) return;
-      if (route.params?.grain === data.grain) return;
 
+      const params = buildGrainParams(next.grain, next.texture);
+      if (!params.grain) return;
+      if (
+        route.params?.grain === params.grain &&
+        route.params?.texture === params.texture
+      ) {
+        return;
+      }
+
+      // Grain switched -> drop values that belonged to the previous grain
+      const reset = grainChanged
+        ? { grainName: undefined, flowRate: undefined }
+        : {};
+
+      // Fresh values arrived -> apply them and hide the loader
+      stopSyncing(sn);
       navigationRef.dispatch({
-        ...CommonActions.setParams(buildGrainParams(data.grain)),
+        ...CommonActions.setParams({
+          ...params,
+          ...reset,
+          deviceSyncing: false,
+        }),
         source: route.key,
       });
     });
 
     return () => {
+      Object.values(syncTimersRef.current).forEach(clearTimeout);
+      syncTimersRef.current = {};
       socket.disconnect();
     };
   }, []);

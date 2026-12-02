@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from 'react';
-import { StyleSheet, Text, View, Pressable, BackHandler } from 'react-native';
+import { StyleSheet, Text, View, Pressable, BackHandler, ActivityIndicator } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import Feather from 'react-native-vector-icons/Feather';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -81,6 +81,9 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
   const textureLevel = Number(route?.params?.texture ?? grainConfig?.default ?? 5);
   const textureLabel = getTextureLabel(textureLevel, grainConfig);
   const isTextureCustomized = !!route?.params?.isTextureCustomized;
+
+  // true while the app waits for fresh grain/texture values from the machine
+  const deviceSyncing = !!route?.params?.deviceSyncing;
 
   // Flow rate (only meaningful for the "others" grain). Set via SetFlowRate screen.
   const flowRate = route?.params?.flowRate;
@@ -201,6 +204,8 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
 
   const pillText = sending
     ? 'COMMUNICATING...'
+    : deviceSyncing
+    ? 'SYNCING WITH MACHINE...'
     : `${isTextureCustomized ? 'Selected Texture' : 'Default Texture'}  •  ${textureLabel} (Level ${textureLevel})` +
       (showFlowRate ? `  •  Flow ${flowRate}%` : '');
 
@@ -244,7 +249,7 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
             icon="play"
             label={sending ? 'SENDING...' : 'START'}
             subtitle="Begin grinding now"
-            disabled={sending}
+            disabled={sending || deviceSyncing}
           />
           <ActionCard
             selected={selectedOption === 'texture'}
@@ -252,7 +257,7 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
             icon="sliders"
             label="TEXTURE"
             subtitle="Adjust coarseness"
-            disabled={sending}
+            disabled={sending || deviceSyncing}
           />
           {grainId === 'others' && (
             <ActionCard
@@ -261,12 +266,22 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
               icon="activity"
               label="FLOW RATE"
               subtitle="Adjust grain flow"
-              disabled={sending}
+              disabled={sending || deviceSyncing}
             />
           )}
         </View>
 
         <Text style={styles.helperText}>Use back arrow to change selected grain</Text>
+
+        {deviceSyncing && (
+          <View style={styles.syncOverlay}>
+            <View style={styles.syncBackdrop} />
+            <View style={styles.syncCard}>
+              <ActivityIndicator size="large" color={colors.primary} />
+              <Text style={styles.syncText}>Syncing with machine...</Text>
+            </View>
+          </View>
+        )}
       </View>
 
       <AppDialog
@@ -292,6 +307,36 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: spacing.lg,
+  },
+
+  /* Device sync loader */
+  syncOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 10,
+  },
+  syncBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: colors.background,
+    opacity: 0.92,
+  },
+  syncCard: {
+    alignItems: 'center',
+    paddingVertical: spacing.xl,
+    paddingHorizontal: spacing.xl,
+    borderRadius: radii.xl,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...shadows.card,
+  },
+  syncText: {
+    marginTop: spacing.md,
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    letterSpacing: 0.4,
   },
 
   /* Hero Badge */

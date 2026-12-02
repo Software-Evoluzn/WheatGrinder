@@ -319,6 +319,7 @@ def check_grain_confirmation(data):
                 "status": "grain_confirmation",
                 "grain_code": current_grain["code"] if current_grain else None,
                 "grain": current_grain["grain"] if current_grain else None,
+                "texture": current_grain["texture"] if current_grain else None,
             },
             to=request.sid,
         )

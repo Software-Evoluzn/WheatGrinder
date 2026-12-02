@@ -286,7 +286,7 @@ const MillingControlScreen = ({ navigation, route }) => {
   const selectedTexture =
     typeof rawTexture === 'string' && rawTexture ? rawTexture.toUpperCase() : 'FINE';
   const textureValue = route?.params?.textureValue;
-
+                                                                                       
   // Flow rate is only used for the "others" grain
   const flowRate = route?.params?.flowRate;
   const showFlowRate = grainId === 'others' && flowRate != null;
