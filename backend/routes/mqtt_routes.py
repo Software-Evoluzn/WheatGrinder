@@ -5,7 +5,7 @@ mqtt_bp = Blueprint('mqtt_bp', __name__)
 
 
 ALLOWED_COMMANDS = {
-    "selfCleaningProcess", "startGrinding", "pauseGrinding",
+    "selfCleaningProcess", "startGrinding", "pauseGrinding", "previouseGrindingStart",
     "previouseGrindingStart", "QRScanned","forwordButton","backButton",
     "textureButtonFromStartPauseTextureScreen",
     "pleaseEnsureCollectionScreen","pressReadyToSelfCleaningProcess",

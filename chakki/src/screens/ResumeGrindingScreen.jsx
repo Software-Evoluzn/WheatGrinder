@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   Screen,
   MainHeader,
@@ -19,6 +20,7 @@ import {
   AppDialog,
 } from './ui';
 import { colors, spacing, radii, typography, shadows, layout } from './theme';
+import { sendDeviceCommand } from '../services/deviceApi';
 
 /* -------------------------------------------------------------------------- */
 /*  HeaderMenu — static overflow (kebab) menu. No API / no dynamic data.       */
@@ -134,10 +136,48 @@ const ResumeHero = () => {
   );
 };
 
-const ResumeGrindingScreen = ({ navigation }) => {
-  const handleStart = () => {
-    if (navigation?.navigate) {
-      navigation.navigate('CollectionCloth');
+const ResumeGrindingScreen = ({ navigation, route }) => {
+  const [starting, setStarting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const params = route?.params || {};
+
+  // START: publish "previouseGrindingStart", then follow the same flow as START
+  // pressed on the display (MillingControlScreen shows "Please Wait" until the
+  // machine confirms).
+  const handleStart = async () => {
+    if (starting) return;
+    setStarting(true);
+
+    try {
+      const serial =
+        params.serialNumber ||
+        params.device?.serial_number ||
+        (await AsyncStorage.getItem('serial_number'));
+
+      if (!serial) {
+        throw new Error('No registered machine found');
+      }
+
+      const res = await sendDeviceCommand(serial, 'previouseGrindingStart');
+      if (!res?.success) {
+        throw new Error(res?.error || 'Could not send start command to machine');
+      }
+
+      navigation?.navigate?.('MillingControlScreen', {
+        grain: params.grain,
+        grainName: params.grainName,
+        texture: params.texture,           // 'FINE' | 'MEDIUM' | 'COARSE'
+        textureValue: params.textureValue, // numeric level
+        flowRate: params.flowRate,
+        grainUnknown: params.grainUnknown,
+        serialNumber: serial,
+        waitForStart: true,
+      });
+    } catch (e) {
+      setErrorMsg(e?.message || 'Network error, please try again.');
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -165,8 +205,23 @@ const ResumeGrindingScreen = ({ navigation }) => {
       </View>
 
       <BottomActionBar>
-        <PrimaryButton title="START" icon="play" onPress={handleStart} />
+        <PrimaryButton
+          title={starting ? 'STARTING...' : 'START'}
+          icon={starting ? undefined : 'play'}
+          onPress={handleStart}
+          disabled={starting}
+        />
       </BottomActionBar>
+
+      <AppDialog
+        visible={!!errorMsg}
+        onClose={() => setErrorMsg('')}
+        icon="alert-circle"
+        title="Couldn't start grinding"
+        message={errorMsg}
+        confirmLabel="OK"
+        onConfirm={() => setErrorMsg('')}
+      />
     </Screen>
   );
 };

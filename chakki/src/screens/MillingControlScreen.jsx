@@ -15,6 +15,12 @@ const SOCKET_URL = IPCONFIG.BASE_URL;
 const PAUSE_TIMEOUT_MS = 120000; // 2 minute
 const START_TIMEOUT_MS = 120000; // 2 minute
 
+// When START / PAUSE is pressed on the machine display, the machine sends:
+//   click -> "...Button Select Screen" -> wait screen -> "...Button Select Screen"
+// The first select screen is only an intermediate step. If the wait screen
+// message never follows, accept that select screen as final after this delay.
+const INTERMEDIATE_GRACE_MS = 4000;
+
 // Route name of GrainConfirmationScreen in your navigator.
 // Change this if you registered it under a different name.
 const GRAIN_CONFIRMATION_ROUTE = 'GrainConfirmationScreen';
@@ -286,7 +292,7 @@ const MillingControlScreen = ({ navigation, route }) => {
   const selectedTexture =
     typeof rawTexture === 'string' && rawTexture ? rawTexture.toUpperCase() : 'FINE';
   const textureValue = route?.params?.textureValue;
-                                                                                       
+
   // Flow rate is only used for the "others" grain
   const flowRate = route?.params?.flowRate;
   const showFlowRate = grainId === 'others' && flowRate != null;
@@ -312,6 +318,10 @@ const MillingControlScreen = ({ navigation, route }) => {
   const allowNavigationRef = useRef(false);
   const handleBackRef = useRef(null);
 
+  // Flow started from the machine display: { action: 'START'|'PAUSE'|null, waitSeen }
+  const deviceFlowRef = useRef({ action: null, waitSeen: false });
+  const intermediateTimerRef = useRef(null);
+
   const sending = pendingAction !== null;
   const textureLocked = sending || isLoading;
 
@@ -325,6 +335,8 @@ const MillingControlScreen = ({ navigation, route }) => {
     resolveSerialNumber(route)
       .then((sn) => {
         serialRef.current = sn;
+        // Did the machine already report a START / PAUSE click before we mounted?
+        socketRef.current?.emit('check_milling_pending', { serial_number: sn });
         if (startWaitingRef.current) {
           socketRef.current?.emit('check_start', { serial_number: sn });
         }
@@ -409,6 +421,9 @@ const MillingControlScreen = ({ navigation, route }) => {
 
     socket.on('connect', () => {
       console.log('Connected to SocketIO server');
+      if (serialRef.current) {
+        socket.emit('check_milling_pending', { serial_number: serialRef.current });
+      }
       // If we are still waiting for start, check whether the reply already came
       if (startWaitingRef.current && serialRef.current) {
         socket.emit('check_start', { serial_number: serialRef.current });
@@ -419,6 +434,67 @@ const MillingControlScreen = ({ navigation, route }) => {
       console.log('Socket error:', e.message);
     });
 
+    const finalizeStart = () => {
+      deviceFlowRef.current = { action: null, waitSeen: false };
+      clearTimeout(intermediateTimerRef.current);
+      startWaitingRef.current = false;
+      clearTimeout(startTimeoutRef.current);
+      setIsLoading(false);
+      setPendingAction(null);
+      setProcessState('START');
+    };
+
+    const finalizePause = () => {
+      deviceFlowRef.current = { action: null, waitSeen: false };
+      clearTimeout(intermediateTimerRef.current);
+      clearTimeout(pauseTimeoutRef.current);
+      setIsLoading(false);
+      setProcessState('PAUSE');
+      setPendingAction(null);
+    };
+
+    // START / PAUSE pressed on the machine display -> show "Please Wait"
+    socket.on('milling_pending_update', (data) => {
+      const sn = serialRef.current?.toLowerCase();
+      if (sn && data?.serial_number?.toLowerCase() !== sn) return;
+      if (data?.action !== 'START' && data?.action !== 'PAUSE') return;
+
+      deviceFlowRef.current = {
+        action: data.action,
+        waitSeen: data.stage === 'wait',
+      };
+      clearTimeout(intermediateTimerRef.current);
+
+      setPendingAction(data.action);
+      setIsLoading(true);
+
+      if (data.action === 'START') {
+        startWaitingRef.current = true; // so start_status_update is accepted
+        clearTimeout(startTimeoutRef.current);
+        startTimeoutRef.current = setTimeout(() => {
+          startWaitingRef.current = false;
+          deviceFlowRef.current = { action: null, waitSeen: false };
+          setIsLoading(false);
+          setPendingAction(null);
+          setError({
+            title: 'No response',
+            message: 'Machine did not confirm start. Please try again.',
+          });
+        }, START_TIMEOUT_MS);
+      } else {
+        clearTimeout(pauseTimeoutRef.current);
+        pauseTimeoutRef.current = setTimeout(() => {
+          deviceFlowRef.current = { action: null, waitSeen: false };
+          setIsLoading(false);
+          setPendingAction(null);
+          setError({
+            title: 'No response',
+            message: 'Machine did not confirm pause. Please try again.',
+          });
+        }, PAUSE_TIMEOUT_MS);
+      }
+    });
+
     socket.on('pause_status_update', (data) => {
       console.log('Pause update:', data);
 
@@ -426,10 +502,18 @@ const MillingControlScreen = ({ navigation, route }) => {
       if (sn && data?.serial_number?.toLowerCase() !== sn) return;
 
       if (data?.status === 'pause_screen') {
-        clearTimeout(pauseTimeoutRef.current);
-        setIsLoading(false);
-        setProcessState('PAUSE');
-        setPendingAction(null);
+        const flow = deviceFlowRef.current;
+        if (flow.action === 'PAUSE' && !flow.waitSeen) {
+          // Intermediate select screen right after the click: keep showing
+          // "Please Wait" until "Pause In Progress" -> final select screen.
+          clearTimeout(intermediateTimerRef.current);
+          intermediateTimerRef.current = setTimeout(
+            finalizePause,
+            INTERMEDIATE_GRACE_MS
+          );
+          return;
+        }
+        finalizePause();
       }
     });
 
@@ -443,17 +527,25 @@ const MillingControlScreen = ({ navigation, route }) => {
       if (!startWaitingRef.current) return;
 
       if (data?.status === 'start_screen') {
-        startWaitingRef.current = false;
-        clearTimeout(startTimeoutRef.current);
-        setIsLoading(false);
-        setPendingAction(null);
-        setProcessState('START');
+        const flow = deviceFlowRef.current;
+        if (flow.action === 'START' && !flow.waitSeen) {
+          // Intermediate select screen right after the click: keep showing
+          // "Please Wait" until the wait screen -> final select screen.
+          clearTimeout(intermediateTimerRef.current);
+          intermediateTimerRef.current = setTimeout(
+            finalizeStart,
+            INTERMEDIATE_GRACE_MS
+          );
+          return;
+        }
+        finalizeStart();
       }
     });
 
     return () => {
       clearTimeout(pauseTimeoutRef.current);
       clearTimeout(startTimeoutRef.current);
+      clearTimeout(intermediateTimerRef.current);
       socket.disconnect();
       socketRef.current = null;
     };

@@ -26,6 +26,16 @@ start_screen_devices = {}
 self_cleaning_progress_devices = {}
 grain_confirmation_devices = {}  # navigate app to GrainConfirmation screen
 
+# START / PAUSE operated from the DWIN display:
+#   Start Button Click -> Start Button Select Screen -> Please Wait Screen -> Start Button Select Screen
+#   Pause Button click -> Pause Button Select Screen -> Pause In Progress Screen -> Pause Button Select Screen
+# { "softelf0c09a": {"action": "START" | "PAUSE", "stage": "click" | "wait", "timestamp": ...} }
+milling_pending_devices = {}
+
+# "Previouse Grinding Showing Screen": machine came back (power cut / offline)
+# while grinding was active -> app shows ResumeGrindingScreen
+previous_grinding_devices = {}
+
 # Latest grain + texture reported by the device in its periodic status message
 # {device_id:softelF0C09A:1.0.0:7:0:0:2}
 #                               |       `-- last number = grain code (2 = chana_dal)
@@ -54,6 +64,8 @@ SELF_CLEANING_TTL = 60
 CLEANING_DONE_NAV_TTL = 60
 GRAIN_CONFIRMATION_TTL = 60
 GRAIN_CODE_TTL = 30  # device sends status every ~10s
+MILLING_PENDING_TTL = 30
+PREVIOUS_GRINDING_TTL = 60
 
 
 def get_current_grain(sn_lower):
@@ -156,6 +168,25 @@ def on_message(client, userdata, msg):
         is_grain_confirmation = (
             "start or change grinding setting" in payload_lower
             or "start or change texture screen" in payload_lower
+        )
+
+        # Machine back online with an unfinished grinding process
+        is_previous_grinding = (
+            "previouse grinding showing screen" in payload_lower
+            or "previous grinding showing screen" in payload_lower
+        )
+
+        # START / PAUSE pressed on the DWIN display (see milling_pending_devices)
+        is_start_click = "start button click" in payload_lower
+        is_pause_click = "pause button click" in payload_lower
+        is_pause_wait = "pause in progress screen" in payload_lower
+        # "Please Wait Screen" counts as START wait only right after a start click
+        prev_pending = milling_pending_devices.get(sn_lower)
+        is_start_wait = (
+            "please wait screen" in payload_lower
+            and prev_pending is not None
+            and prev_pending["action"] == "START"
+            and (time.time() - prev_pending["timestamp"]) < MILLING_PENDING_TTL
         )
 
         # Periodic status e.g. "1.0.0:7:0:0:2"
@@ -355,6 +386,54 @@ def on_message(client, userdata, msg):
                     "texture": current_grain["texture"] if current_grain else None,
                 },
             )
+
+        if is_previous_grinding:
+            print(f"♻️ Emitting previous_grinding_update for {device_id}")
+            previous_grinding_devices[sn_lower] = time.time()
+            current_grain = get_current_grain(sn_lower)
+            socketio.emit(
+                "previous_grinding_update",
+                {
+                    "serial_number": device_id,
+                    "status": "previous_grinding",
+                    "message": message_text,
+                    "grain_code": current_grain["code"] if current_grain else None,
+                    "grain": current_grain["grain"] if current_grain else None,
+                    "texture": current_grain["texture"] if current_grain else None,
+                },
+            )
+
+        # DWIN display: START / PAUSE clicked -> app shows "Please Wait" until done
+        if is_start_click or is_start_wait or is_pause_click or is_pause_wait:
+            action = "START" if (is_start_click or is_start_wait) else "PAUSE"
+            stage = "click" if (is_start_click or is_pause_click) else "wait"
+            print(f"🕹️ Emitting milling_pending_update {action}/{stage} for {device_id}")
+            milling_pending_devices[sn_lower] = {
+                "action": action,
+                "stage": stage,
+                "timestamp": time.time(),
+            }
+            socketio.emit(
+                "milling_pending_update",
+                {
+                    "serial_number": device_id,
+                    "action": action,
+                    "stage": stage,
+                    "message": message_text,
+                },
+            )
+
+        # Final select screen after the wait screen -> flow finished
+        pending = milling_pending_devices.get(sn_lower)
+        if (
+            pending
+            and pending["stage"] == "wait"
+            and (
+                (is_start_screen and pending["action"] == "START")
+                or (is_pause_screen and pending["action"] == "PAUSE")
+            )
+        ):
+            milling_pending_devices.pop(sn_lower, None)
 
     except Exception as e:
         print(f"MQTT message processing error: {e}")

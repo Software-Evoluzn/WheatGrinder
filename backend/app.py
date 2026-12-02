@@ -29,6 +29,10 @@ from mqtt_client import (
     grain_confirmation_devices,
     GRAIN_CONFIRMATION_TTL,
     get_current_grain,
+    milling_pending_devices,
+    MILLING_PENDING_TTL,
+    previous_grinding_devices,
+    PREVIOUS_GRINDING_TTL,
 
 )
 from init_db import init_schema
@@ -332,6 +336,52 @@ def clear_grain_confirmation(data):
     sn = ((data or {}).get("serial_number") or "").strip().lower()
     if sn:
         grain_confirmation_devices.pop(sn, None)
+
+
+@socketio.on("check_milling_pending")
+def check_milling_pending(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    info = milling_pending_devices.get(sn)
+    if info and (time.time() - info["timestamp"]) < MILLING_PENDING_TTL:
+        emit(
+            "milling_pending_update",
+            {
+                "serial_number": sn,
+                "action": info["action"],
+                "stage": info["stage"],
+            },
+            to=request.sid,
+        )
+    elif info:
+        milling_pending_devices.pop(sn, None)
+
+
+@socketio.on("check_previous_grinding")
+def check_previous_grinding(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    ts = previous_grinding_devices.get(sn)
+    if ts and (time.time() - ts) < PREVIOUS_GRINDING_TTL:
+        current_grain = get_current_grain(sn)
+        emit(
+            "previous_grinding_update",
+            {
+                "serial_number": sn,
+                "status": "previous_grinding",
+                "grain_code": current_grain["code"] if current_grain else None,
+                "grain": current_grain["grain"] if current_grain else None,
+                "texture": current_grain["texture"] if current_grain else None,
+            },
+            to=request.sid,
+        )
+    elif ts:
+        previous_grinding_devices.pop(sn, None)
+
+
+@socketio.on("clear_previous_grinding")
+def clear_previous_grinding(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    if sn:
+        previous_grinding_devices.pop(sn, None)
 
 
 # ============================================================
