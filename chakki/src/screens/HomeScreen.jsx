@@ -8,7 +8,8 @@ import {
     Image,
     ActivityIndicator,
     RefreshControl,
-    Alert
+    Alert,
+    TouchableOpacity
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { io } from 'socket.io-client';
@@ -30,6 +31,7 @@ const HomeScreen = ({ navigation, route }) => {
     const [connectingSerial, setConnectingSerial] = useState(null);
     const [refreshing, setRefreshing] = useState(false);
     const socketRef = useRef(null);
+    const [controlModes, setControlModes] = useState({}); // { sn: 'dwin' | 'app' | 'both' }
 
     // Fetch user's registered devices list
     // HomeScreen.js me fetchUserDevices update karein
@@ -58,6 +60,7 @@ const HomeScreen = ({ navigation, route }) => {
                 if (socketRef.current && socketRef.current.connected) {
                     fetchedDevices.forEach((dev) => {
                         socketRef.current.emit('get_device_status', { serial_number: dev.serial_number });
+                        socketRef.current.emit('check_control_mode', { serial_number: dev.serial_number });
                     });
                 }
             }
@@ -84,9 +87,15 @@ const HomeScreen = ({ navigation, route }) => {
             setDevices((currentDevices) => {
                 currentDevices.forEach((dev) => {
                     socket.emit('get_device_status', { serial_number: dev.serial_number });
+                    socket.emit('check_control_mode', { serial_number: dev.serial_number });
                 });
                 return currentDevices;
             });
+        });
+
+        socket.on('control_mode_update', ({ serial_number, mode }) => {
+            if (!serial_number) return;
+            setControlModes((prev) => ({ ...prev, [serial_number.toLowerCase()]: mode }));
         });
 
         // Listen for real-time status changes
@@ -108,6 +117,30 @@ const HomeScreen = ({ navigation, route }) => {
         };
     }, []);
 
+    // Socket pehle connect ho gaya ho aur list baad mein aaye
+    const serialKey = devices.map((d) => d.serial_number).join(',');
+    useEffect(() => {
+        if (!socketRef.current?.connected) return;
+        devices.forEach((d) => {
+            socketRef.current.emit('check_control_mode', { serial_number: d.serial_number });
+        });
+    }, [serialKey]);
+
+    // DWIN lock hatana (warna user atak sakta hai)
+    const takeAppControl = (item) => {
+        Alert.alert('You can also control the machine through the app.', [
+            { text: 'Cancel', style: 'cancel' },
+            {
+                text: 'Haan',
+                onPress: () =>
+                    socketRef.current?.emit('set_control_mode', {
+                        serial_number: item.serial_number,
+                        mode: 'both',
+                    }),
+            },
+        ]);
+    };
+
     // 3. Screen focus event listener
     useEffect(() => {
         const unsub = navigation?.addListener('focus', () => {
@@ -122,6 +155,8 @@ const HomeScreen = ({ navigation, route }) => {
     };
 
     const handleControlDevice = async (item) => {
+        if (controlModes[item.serial_number.toLowerCase()] === 'dwin') return;
+
         if (item.status !== 'online') {
             Alert.alert(
                 'Device Offline',
@@ -155,6 +190,7 @@ const HomeScreen = ({ navigation, route }) => {
     const renderDeviceItem = ({ item }) => {
         const isReady = item.is_active;
         const isOnline = item.status === 'online';
+        const isDwin = controlModes[item.serial_number.toLowerCase()] === 'dwin';
 
         return (
             <View style={styles.cardWrapper}>
@@ -215,12 +251,24 @@ const HomeScreen = ({ navigation, route }) => {
                             </View>
                         </View>
 
-                        <PrimaryButton
-                            title={connectingSerial === item.serial_number ? 'CONNECTING...' : 'CONTROL DEVICE'}
-                            icon="arrow-right"
-                            onPress={() => handleControlDevice(item)}
-                            style={{ marginTop: spacing.lg }}
-                        />
+                        {isDwin ? (
+                            <View>
+                                <View style={styles.disabledButton}>
+                                    <Text style={styles.disabledButtonText}>CONTROL DEVICE</Text>
+                                </View>
+                                <Text style={styles.dwinNote}>Machine operate through Display</Text>
+                                {/* <TouchableOpacity onPress={() => takeAppControl(item)}>
+                                    <Text style={styles.dwinLink}>Operate through App</Text>
+                                </TouchableOpacity> */}
+                            </View>
+                        ) : (
+                            <PrimaryButton
+                                title={connectingSerial === item.serial_number ? 'CONNECTING...' : 'CONTROL DEVICE'}
+                                icon="arrow-right"
+                                onPress={() => handleControlDevice(item)}
+                                style={{ marginTop: spacing.lg }}
+                            />
+                        )}
                     </View>
                 </View>
             </View>
@@ -263,7 +311,7 @@ const HomeScreen = ({ navigation, route }) => {
                     data={devices}
                     keyExtractor={(item) => item.id.toString()}
                     renderItem={renderDeviceItem}
-                    extraData={[devices , connectingSerial]}
+                    extraData={[devices, connectingSerial, controlModes]}
                     contentContainerStyle={styles.scrollContent}
                     showsVerticalScrollIndicator={false}
                     refreshControl={
@@ -408,6 +456,29 @@ const styles = StyleSheet.create({
         fontSize: 12,
         fontWeight: '600',
         color: colors.textPrimary,
+    },
+    disabledButton: {
+        marginTop: spacing.lg,
+        paddingVertical: 14,
+        borderRadius: radii.md,
+        backgroundColor: '#BDBDBD',
+        alignItems: 'center',
+    },
+    disabledButtonText: {
+        color: '#ffffff',
+        fontWeight: '700',
+    },
+    dwinNote: {
+        marginTop: spacing.sm,
+        textAlign: 'center',
+        color: colors.textMuted,
+        fontWeight: '600',
+    },
+    dwinLink: {
+        marginTop: spacing.sm,
+        textAlign: 'center',
+        color: ADD_PRODUCT_PURPLE,
+        fontWeight: '700',
     },
     emptyContainer: {
         padding: spacing.xxl,

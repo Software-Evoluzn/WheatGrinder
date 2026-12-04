@@ -5,6 +5,7 @@ import paho.mqtt.client as mqtt
 
 from database import get_cursor, get_db
 from extensions import socketio
+import control_mode as cm
 
 MQTT_BROKER = "evoluzn.org"
 MQTT_PORT = 18889
@@ -118,6 +119,7 @@ def track_connectivity(sn_lower, device_id, is_offline_msg):
     now = time.time()
 
     if is_offline_msg:
+        cm.reset(sn_lower, device_id)  # machine band -> mode reset
         offline_devices[sn_lower] = now
         recovered_devices.pop(sn_lower, None)
         device_last_msg_at[sn_lower] = now
@@ -132,6 +134,9 @@ def track_connectivity(sn_lower, device_id, is_offline_msg):
         was_offline = (now - last) > OFFLINE_GAP_SEC  # power cut, LWT nahi aaya
 
     if was_offline:
+        # server restart (last is None) par saved mode ko mat hatao
+        if last is not None:
+            cm.reset(sn_lower, device_id)
         offline_devices.pop(sn_lower, None)
         recovered_devices[sn_lower] = now
         print(f"🔌 {device_id} offline se wapas online aaya")
@@ -301,6 +306,23 @@ def on_message(client, userdata, msg):
         # kyunki update_device_status is_online / last_seen overwrite karta hai)
         track_connectivity(sn_lower, device_id, connectivity_state == "offline")
 
+        # ---- Control mode (DWIN / App / Both) ----
+        # Naya cycle: mode dobara poochha ja sakta hai
+        if is_ready_to_clean:
+            cm.reset(sn_lower, device_id)
+        # App ne selfCleaningProcess bheja tha, uska machine se jawab
+        if "selfcleaningprocess msg rec" in payload_lower:
+            cm.mark_app_command(sn_lower)
+
+        # "In Progress" bina app command ke aaya -> user ne DWIN par READY dabaya
+        ask_control = is_self_cleaning_in_progress and cm.needs_choice(sn_lower)
+        if ask_control:
+            cm.request_choice(sn_lower, device_id)
+
+        dwin_only = cm.is_dwin(sn_lower)
+        if dwin_only:
+            status = connectivity_state  # raw screen name app tak na jaye
+
         device_statuses[sn_lower] = {
             "status": connectivity_state,
             "raw_status": status,
@@ -315,9 +337,22 @@ def on_message(client, userdata, msg):
                 "serial_number": device_id,
                 "status": connectivity_state,
                 "raw_status": status,
-                "message": payload,
+                "message": "" if dwin_only else payload,
             },
         )
+
+        # Grain code cache hamesha rakho (baad mein app control le to kaam aaye)
+        if grain_code is not None:
+            device_grain_codes[sn_lower] = {
+                "code": grain_code,
+                "grain": GRAIN_CODE_MAP[grain_code],
+                "texture": grain_texture,
+                "timestamp": time.time(),
+            }
+
+        # DWIN mode ya user ka jawab baaki hai -> app ko koi screen event nahi
+        if dwin_only or ask_control:
+            return
 
         if is_pause_screen:
             print(f"⏸️ Emitting pause_status_update for {device_id}")
@@ -426,12 +461,6 @@ def on_message(client, userdata, msg):
         # Live grain sync (every ~10s) -> app updates GrainConfirmation screen
         if grain_code is not None:
             grain_id = GRAIN_CODE_MAP[grain_code]
-            device_grain_codes[sn_lower] = {
-                "code": grain_code,
-                "grain": grain_id,
-                "texture": grain_texture,
-                "timestamp": time.time(),
-            }
             socketio.emit(
                 "grain_code_update",
                 {

@@ -38,6 +38,7 @@ from mqtt_client import (
 )
 from init_db import init_schema
 from extensions import socketio
+import control_mode as cm
 
 app = Flask(__name__)
 CORS(app)
@@ -128,6 +129,46 @@ def get_device_status(data):
                 },
                 to=request.sid,
             )
+
+
+@socketio.on("set_control_mode")
+def set_control_mode(data):
+    original_sn = (data or {}).get("serial_number")
+    sn = (original_sn or "").strip().lower()
+    mode = (data or {}).get("mode")  # "dwin" | "app" | "both" | None (reset)
+    if not sn or mode not in (None,) + cm.VALID_MODES:
+        return
+
+    if mode == "dwin":
+        # purane flags hata do taaki baad mein replay na ho
+        for flags in (
+            pause_screen_devices,
+            start_screen_devices,
+            cleaning_done_devices,
+            cleaning_progress_devices,
+            grain_over_devices,
+            ready_to_clean_devices,
+            self_cleaning_progress_devices,
+            cleaning_done_nav_devices,
+            grain_confirmation_devices,
+            milling_pending_devices,
+            previous_grinding_devices,
+            grain_selection_devices,
+        ):
+            flags.pop(sn, None)
+
+    cm.set_mode(sn, original_sn, mode)
+
+
+@socketio.on("check_control_mode")
+def check_control_mode(data):
+    original_sn = (data or {}).get("serial_number")
+    sn = (original_sn or "").strip().lower()
+    if not sn:
+        return
+    emit("control_mode_update", cm.state(sn, original_sn), to=request.sid)
+    if cm.is_pending(sn):
+        emit("control_choice_request", {"serial_number": original_sn}, to=request.sid)
 
 
 @app.route("/", methods=["GET"])

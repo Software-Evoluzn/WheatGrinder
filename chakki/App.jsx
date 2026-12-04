@@ -28,6 +28,15 @@ const SYNC_TIMEOUT_MS = 6000;
 // "Pause Button Select Screen" ko ignore karo (warna user wapas milling pe phenk diya jayega)
 const LEFT_MILLING_GUARD_MS = 4000;
 
+// AppNavigator mein HomeScreen ka route name (zarurat ho to badlein)
+const HOME_ROUTE = 'Main';
+
+const CONTROL_OPTIONS = [
+  { mode: 'dwin', label: 'Machine Display (DWIN)' },
+  { mode: 'app', label: 'Mobile App' },
+  { mode: 'both', label: 'Both (App + Display)' },
+];
+
 // Global navigation ref — lets us navigate from outside any screen
 const navigationRef = createNavigationContainerRef();
 
@@ -139,6 +148,10 @@ const App = () => {
   const userDevicesRef = useRef({ customerId: null, devices: [] });
   const socketRef = useRef(null);
 
+  // DWIN / App / Both
+  const [controlChoice, setControlChoice] = useState(null); // device | null
+  const dwinDevicesRef = useRef(new Set()); // serials (lowercase) in DWIN mode
+
   // Latest grain reported by each device (texture intentionally NOT stored):
   // { 'softelf0c09a': { grain: 'chana_dal' } }
   const deviceGrainRef = useRef({});
@@ -239,6 +252,53 @@ const App = () => {
 
     socketRef.current = socket;
 
+    // DWIN mode wale device ka koi bhi screen event handle nahi hoga
+    const onDeviceEvent = (event, handler) => {
+      socket.on(event, (data) => {
+        const sn = (data?.serial_number || '').toLowerCase();
+        if (dwinDevicesRef.current.has(sn)) return;
+        handler(data);
+      });
+    };
+
+    socket.on('control_mode_update', (data) => {
+      const sn = (data?.serial_number || '').toLowerCase();
+      if (!sn) return;
+
+      // kisi aur phone se jawab aa gaya / reset -> popup band
+      if (!data.pending) {
+        setControlChoice((prev) =>
+          prev?.serial_number?.toLowerCase() === sn ? null : prev
+        );
+      }
+
+      if (data.mode !== 'dwin') {
+        dwinDevicesRef.current.delete(sn);
+        return;
+      }
+
+      dwinDevicesRef.current.add(sn);
+      stopSyncing(sn);
+      setGrainAlert((prev) =>
+        prev.serialNumber.toLowerCase() === sn
+          ? { ...prev, visible: false }
+          : prev
+      );
+
+      // Is device ki koi screen khuli hai to Home par wapas
+      if (!navigationRef.isReady()) return;
+      const route = navigationRef.getCurrentRoute();
+      if ((route?.params?.serialNumber || '').toLowerCase() === sn) {
+        navigationRef.dispatch(CommonActions.navigate({ name: HOME_ROUTE }));
+      }
+    });
+
+    socket.on('control_choice_request', async (data) => {
+      if (!data?.serial_number) return;
+      const device = await findUserDevice(data.serial_number.toLowerCase());
+      if (device) setControlChoice(device);
+    });
+
     socket.on('connect', async () => {
       console.log('Global Socket Connected');
       const devices = await loadUserDevices();
@@ -247,6 +307,9 @@ const App = () => {
       // while the app was closed
       (devices || []).forEach((d) => {
         if (d?.serial_number) {
+          socket.emit('check_control_mode', {
+            serial_number: d.serial_number,
+          });
           socket.emit('check_previous_grinding', {
             serial_number: d.serial_number,
           });
@@ -258,7 +321,7 @@ const App = () => {
     });
 
     // Global Grain Over listener
-    socket.on('grain_over_alert', async (data) => {
+    onDeviceEvent('grain_over_alert', async (data) => {
       if (!data?.serial_number) return;
 
       const incomingSN = data.serial_number.toLowerCase();
@@ -276,7 +339,7 @@ const App = () => {
     });
 
     // Global Ready-To-Clean listener (moved from CollectionClothScreen)
-    socket.on('ready_to_clean_update', async (data) => {
+    onDeviceEvent('ready_to_clean_update', async (data) => {
       if (!data?.serial_number || data.status !== 'ready_to_clean') return;
 
       const incomingSN = data.serial_number.toLowerCase();
@@ -305,7 +368,7 @@ const App = () => {
     // Global "Self Cleaning in Progress" listener.
     // Device msg: {device_id:softelF0C09A:Hello, Self Cleaning in Progress}
     // -> publish 'selfCleaningProcess' + open CleaningProcessScreen
-    socket.on('self_cleaning_in_progress_update', async (data) => {
+    onDeviceEvent('self_cleaning_in_progress_update', async (data) => {
       if (!data?.serial_number) return;
 
       const incomingSN = data.serial_number.toLowerCase();
@@ -351,7 +414,7 @@ const App = () => {
     // Global "Do you want to Start or Change Grinding Setting" listener.
     // Device msg: {device_id:softelF0C09A:Do you want to Start or Change Grinding Setting}
     // -> open GrainConfirmationScreen screen
-    socket.on('grain_confirmation_update', async (data) => {
+    onDeviceEvent('grain_confirmation_update', async (data) => {
       if (!data?.serial_number) return;
 
       const incomingSN = data.serial_number.toLowerCase();
@@ -393,7 +456,7 @@ const App = () => {
     // Device sends {device_id:<sn>:1.0.0:<texture>:0:0:<grainCode>} every ~10s.
     // Sirf GRAIN sync hota hai. Texture (grinding level) real-time IGNORE —
     // screen par default ya user ka selected texture hi rahega.
-    socket.on('grain_code_update', (data) => {
+    onDeviceEvent('grain_code_update', (data) => {
       if (!data?.serial_number || !data.grain) return;
 
       const sn = data.serial_number.toLowerCase();
@@ -483,7 +546,7 @@ const App = () => {
     // Global listener: machine came back (power cut / offline) while grinding was
     // active.  {device_id:<sn>:Previouse Grinding Showing Screen}
     // -> open ResumeGrinding
-    socket.on('previous_grinding_update', async (data) => {
+    onDeviceEvent('previous_grinding_update', async (data) => {
       if (!data?.serial_number) return;
 
       const sn = data.serial_number.toLowerCase();
@@ -519,7 +582,7 @@ const App = () => {
     // Global listener: machine display "Grain Selection page" par gaya.
     //   {device_id:<sn>:Grain Selection page}
     // -> open SelectGrain screen
-    socket.on('grain_selection_update', async (data) => {
+    onDeviceEvent('grain_selection_update', async (data) => {
       if (!data?.serial_number) return;
 
       const sn = data.serial_number.toLowerCase();
@@ -552,7 +615,7 @@ const App = () => {
     //   {device_id:<sn>:start Button Click} / {device_id:<sn>:Please Wait Screen}
     // -> open MillingControlScreen; it shows "Please Wait" until the machine
     //    confirms the start. The PAUSE flow is handled inside MillingControlScreen.
-    socket.on('milling_pending_update', async (data) => {
+    onDeviceEvent('milling_pending_update', async (data) => {
       if (!data?.serial_number || data.action !== 'START') return;
 
       const sn = data.serial_number.toLowerCase();
@@ -581,7 +644,7 @@ const App = () => {
     // machine bhejti hai {device_id:<sn>:Pause Button Select Screen}
     // -> MillingControlScreen kholo, PAUSE active.
     // (Agar user already MillingControlScreen par hai to woh screen khud handle karti hai.)
-    socket.on('pause_status_update', async (data) => {
+    onDeviceEvent('pause_status_update', async (data) => {
       if (!data?.serial_number || data.status !== 'pause_screen') return;
 
       const sn = data.serial_number.toLowerCase();
@@ -633,6 +696,39 @@ const App = () => {
     setGrainAlert((prev) => ({ ...prev, visible: false }));
   };
 
+  const handleControlChoice = async (mode) => {
+    const device = controlChoice;
+    if (!device) return;
+    setControlChoice(null);
+
+    socketRef.current?.emit('set_control_mode', {
+      serial_number: device.serial_number,
+      mode,
+    });
+
+    // DWIN: app kuch publish / navigate nahi karega
+    if (mode === 'dwin') return;
+
+    try {
+      const res = await sendDeviceCommand(
+        device.serial_number,
+        'selfCleaningProcess'
+      );
+      if (!res?.success) {
+        console.warn('selfCleaningProcess publish failed:', res?.error);
+      }
+    } catch (err) {
+      console.warn('selfCleaningProcess publish error:', err);
+    }
+
+    if (!navigationRef.isReady()) return;
+    navigationRef.navigate('CleaningProcessScreen', {
+      serialNumber: device.serial_number,
+      device,
+      freshStart: true,
+    });
+  };
+
   return (
     <>
       <NavigationContainer
@@ -655,6 +751,33 @@ const App = () => {
       >
         <AppNavigator />
       </NavigationContainer>
+
+      {/* Control mode popup: DWIN se operate shuru hua */}
+      <Modal
+        visible={!!controlChoice}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => {}}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContainer}>
+            <Text style={styles.choiceTitle}>How to operate the machine?</Text>
+            <Text style={styles.deviceTag}>
+              Device: {controlChoice?.serial_number}
+            </Text>
+            {CONTROL_OPTIONS.map((option) => (
+              <TouchableOpacity
+                key={option.mode}
+                style={styles.choiceButton}
+                activeOpacity={0.8}
+                onPress={() => handleControlChoice(option.mode)}
+              >
+                <Text style={styles.okButtonText}>{option.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      </Modal>
 
       {/* Global Alert Modal - App ki har screen ke upar dikhega */}
       <Modal
@@ -750,6 +873,21 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 22,
     lineHeight: 22,
+  },
+  choiceTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#222222',
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  choiceButton: {
+    backgroundColor: '#55327A',
+    paddingVertical: 12,
+    borderRadius: 10,
+    width: '100%',
+    alignItems: 'center',
+    marginTop: 10,
   },
   okButton: {
     backgroundColor: '#C62828',
