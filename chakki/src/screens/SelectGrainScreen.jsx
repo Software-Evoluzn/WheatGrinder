@@ -192,7 +192,7 @@ const GRAINS = [
   {
     id: 'others',
     command: 'other',
-    label: 'OTHERS',
+    label: 'USER CHOICE',
     isOthers: true,
   },
 ];

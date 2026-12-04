@@ -33,7 +33,8 @@ from mqtt_client import (
     MILLING_PENDING_TTL,
     previous_grinding_devices,
     PREVIOUS_GRINDING_TTL,
-
+    grain_selection_devices,
+    GRAIN_SELECTION_TTL,
 )
 from init_db import init_schema
 from extensions import socketio
@@ -249,11 +250,13 @@ def clear_ready_to_clean(data):
     if sn:
         ready_to_clean_devices.pop(sn, None)
 
+
 @socketio.on("start_start")
 def start_start(data):
     sn = ((data or {}).get("serial_number") or "").strip().lower()
     if sn:
         start_screen_devices.pop(sn, None)
+
 
 @socketio.on("check_start")
 def check_start(data):
@@ -267,6 +270,7 @@ def check_start(data):
         )
     elif ts:
         start_screen_devices.pop(sn, None)
+
 
 @socketio.on("check_self_cleaning_in_progress")
 def check_self_cleaning_in_progress(data):
@@ -382,6 +386,28 @@ def clear_previous_grinding(data):
     sn = ((data or {}).get("serial_number") or "").strip().lower()
     if sn:
         previous_grinding_devices.pop(sn, None)
+
+
+# "Grain Selection page" -> app SelectGrain screen
+@socketio.on("check_grain_selection")
+def check_grain_selection(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    ts = grain_selection_devices.get(sn)
+    if ts and (time.time() - ts) < GRAIN_SELECTION_TTL:
+        emit(
+            "grain_selection_update",
+            {"serial_number": sn, "status": "grain_selection"},
+            to=request.sid,
+        )
+    elif ts:
+        grain_selection_devices.pop(sn, None)
+
+
+@socketio.on("clear_grain_selection")
+def clear_grain_selection(data):
+    sn = ((data or {}).get("serial_number") or "").strip().lower()
+    if sn:
+        grain_selection_devices.pop(sn, None)
 
 
 # ============================================================

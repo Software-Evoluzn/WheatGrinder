@@ -7,9 +7,9 @@ from database import get_cursor, get_db
 from extensions import socketio
 
 MQTT_BROKER = "evoluzn.org"
-MQTT_PORT = 18889 
+MQTT_PORT = 18889
 MQTT_USERNAME = "evzin_led"
-MQTT_PASSWORD = "63I9YhMaXpa49Eb"                                                                                                                                 
+MQTT_PASSWORD = "63I9YhMaXpa49Eb"
 
 global_client = None
 
@@ -20,7 +20,7 @@ pause_screen_devices = {}
 grain_over_devices = {}
 cleaning_done_nav_devices = {}
 
-ready_to_clean_devices={}
+ready_to_clean_devices = {}
 start_screen_devices = {}
 
 self_cleaning_progress_devices = {}
@@ -35,6 +35,10 @@ milling_pending_devices = {}
 # "Previouse Grinding Showing Screen": machine came back (power cut / offline)
 # while grinding was active -> app shows ResumeGrindingScreen
 previous_grinding_devices = {}
+
+# "Grain Selection page": machine display grain selection par hai
+# -> app SelectGrain screen kholta hai
+grain_selection_devices = {}
 
 # Latest grain + texture reported by the device in its periodic status message
 # {device_id:softelF0C09A:1.0.0:7:0:0:2}
@@ -58,7 +62,7 @@ GRAIN_CODE_MAP = {
 PAUSE_FLAG_TTL = 60
 CLEANING_FLAG_TTL = 60
 GRAIN_OVER_FLAG_TTL = 60
-READY_TO_CLEAN_TTL=60
+READY_TO_CLEAN_TTL = 60
 START_FLAG_TTL = 60
 SELF_CLEANING_TTL = 60
 CLEANING_DONE_NAV_TTL = 60
@@ -66,6 +70,16 @@ GRAIN_CONFIRMATION_TTL = 60
 GRAIN_CODE_TTL = 30  # device sends status every ~10s
 MILLING_PENDING_TTL = 30
 PREVIOUS_GRINDING_TTL = 60
+GRAIN_SELECTION_TTL = 30
+
+# ---- Offline -> Online tracking ----
+# "Previous Grinding" screen sirf tab dikhegi jab device offline hokar wapas aaya ho
+device_last_msg_at = {}   # { sn: last MQTT message time }
+offline_devices = {}      # { sn: offline / LWT message ka time }
+recovered_devices = {}    # { sn: wapas online aane ka time }
+
+OFFLINE_GAP_SEC = 40      # heartbeat ~10s; itni der chup = device offline tha
+RESUME_WINDOW_SEC = 120   # online aane ke baad itni der tak Previous Grinding valid
 
 
 def get_current_grain(sn_lower):
@@ -74,6 +88,60 @@ def get_current_grain(sn_lower):
     if info and (time.time() - info["timestamp"]) < GRAIN_CODE_TTL:
         return info
     return None
+
+
+def _db_says_offline(device_id):
+    """Server restart ke baad memory khaali hoti hai -> DB se check karo."""
+    try:
+        cur = get_cursor()
+        cur.execute(
+            """
+            SELECT is_online,
+                   TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS gap
+            FROM product_registrations
+            WHERE LOWER(serial_number) = %s
+            """,
+            (device_id.lower(),),
+        )
+        row = cur.fetchone()
+        if not row:
+            return False
+        gap = row.get("gap")
+        return row.get("is_online") == 0 or (gap is not None and gap > OFFLINE_GAP_SEC)
+    except Exception as e:
+        print(f"[DB] offline check failed: {e}")
+        return False
+
+
+def track_connectivity(sn_lower, device_id, is_offline_msg):
+    """Har message par call hota hai. Offline -> online transition pakadta hai."""
+    now = time.time()
+
+    if is_offline_msg:
+        offline_devices[sn_lower] = now
+        recovered_devices.pop(sn_lower, None)
+        device_last_msg_at[sn_lower] = now
+        return
+
+    last = device_last_msg_at.get(sn_lower)
+    if sn_lower in offline_devices:
+        was_offline = True                            # offline / LWT message aaya tha
+    elif last is None:
+        was_offline = _db_says_offline(device_id)     # server restart ke baad
+    else:
+        was_offline = (now - last) > OFFLINE_GAP_SEC  # power cut, LWT nahi aaya
+
+    if was_offline:
+        offline_devices.pop(sn_lower, None)
+        recovered_devices[sn_lower] = now
+        print(f"🔌 {device_id} offline se wapas online aaya")
+
+    device_last_msg_at[sn_lower] = now
+
+
+def recently_recovered(sn_lower):
+    ts = recovered_devices.get(sn_lower)
+    return ts is not None and (time.time() - ts) < RESUME_WINDOW_SEC
 
 
 def update_device_status(serial_number, status):
@@ -91,7 +159,6 @@ def update_device_status(serial_number, status):
         get_db().commit()
     except Exception as e:
         print(f"[DB] status update failed: {e}")
-
 
 
 def on_connect(client, userdata, flags, rc, properties=None):
@@ -153,16 +220,15 @@ def on_message(client, userdata, msg):
 
         is_pause_screen = "pause button select screen" in payload_lower
         is_start_screen = (
-    "start button select screen" in payload_lower
-    or "startgrinding msg recived" in payload_lower
-    or "startgrinding msg received" in payload_lower
-)
+            "start button select screen" in payload_lower
+            or "startgrinding msg recived" in payload_lower
+            or "startgrinding msg received" in payload_lower
+        )
         is_grain_over = (
             "grain over" in payload_lower
             or "load more grain" in payload_lower
         )
 
-        # <-- YE ADD KAREIN
         is_ready_to_clean = "press ready to initiate cleaning process" in payload_lower
         is_self_cleaning_in_progress = "self cleaning in progress" in payload_lower
         is_grain_confirmation = (
@@ -175,6 +241,9 @@ def on_message(client, userdata, msg):
             "previouse grinding showing screen" in payload_lower
             or "previous grinding showing screen" in payload_lower
         )
+
+        # {device_id:softelF0C09A:Grain Selection page} -> SelectGrain screen
+        is_grain_selection = "grain selection page" in payload_lower
 
         # START / PAUSE pressed on the DWIN display (see milling_pending_devices)
         is_start_click = "start button click" in payload_lower
@@ -205,7 +274,7 @@ def on_message(client, userdata, msg):
         if is_pause_screen:
             status = "pause_screen"
         elif is_start_screen:
-            status="start_screen"
+            status = "start_screen"
         elif is_cleaning_done:
             status = "cleaning_done"
         elif cleaning_percent is not None:
@@ -218,6 +287,8 @@ def on_message(client, userdata, msg):
             status = "self_cleaning_in_progress"
         elif is_grain_confirmation:
             status = "grain_confirmation"
+        elif is_grain_selection:
+            status = "grain_selection"
         else:
             status = message_text.lower()
 
@@ -225,6 +296,10 @@ def on_message(client, userdata, msg):
             connectivity_state = "offline"
         else:
             connectivity_state = "online"
+
+        # Offline -> online transition track karo (DB update se PEHLE,
+        # kyunki update_device_status is_online / last_seen overwrite karta hai)
+        track_connectivity(sn_lower, device_id, connectivity_state == "offline")
 
         device_statuses[sn_lower] = {
             "status": connectivity_state,
@@ -265,13 +340,13 @@ def on_message(client, userdata, msg):
                     "serial_number": device_id,
                     "status": "start_screen",
                     "message": payload,
-             },
-        )
-  
+                },
+            )
+
         # Real-time cleaning percentage emit (10%, 20%, 30%... 100%)
         if cleaning_percent is not None:
             print(f"🧹 Emitting cleaning progress {cleaning_percent}% for {device_id}")
-            cleaning_done_devices.pop(sn_lower, None)  
+            cleaning_done_devices.pop(sn_lower, None)
             cleaning_progress_devices[sn_lower] = {
                 "progress": cleaning_percent,
                 "timestamp": time.time(),
@@ -298,8 +373,6 @@ def on_message(client, userdata, msg):
                     "progress": 100,
                     "message": payload,
                 },
-
-              
             )
 
             print(f"🟢 Emitting cleaning_done_update for {device_id}")
@@ -350,8 +423,6 @@ def on_message(client, userdata, msg):
                 },
             )
 
-        
-
         # Live grain sync (every ~10s) -> app updates GrainConfirmation screen
         if grain_code is not None:
             grain_id = GRAIN_CODE_MAP[grain_code]
@@ -387,19 +458,42 @@ def on_message(client, userdata, msg):
                 },
             )
 
+        # Previous Grinding screen SIRF tab jab device offline hokar wapas aaya ho
         if is_previous_grinding:
-            print(f"♻️ Emitting previous_grinding_update for {device_id}")
-            previous_grinding_devices[sn_lower] = time.time()
-            current_grain = get_current_grain(sn_lower)
+            if not recently_recovered(sn_lower):
+                print(
+                    f"⏭️ Previous grinding ignored for {device_id} "
+                    f"(device offline nahi gaya tha)"
+                )
+            else:
+                # Ek recovery = ek hi baar screen
+                recovered_devices.pop(sn_lower, None)
+
+                print(f"♻️ Emitting previous_grinding_update for {device_id}")
+                previous_grinding_devices[sn_lower] = time.time()
+                current_grain = get_current_grain(sn_lower)
+                socketio.emit(
+                    "previous_grinding_update",
+                    {
+                        "serial_number": device_id,
+                        "status": "previous_grinding",
+                        "message": message_text,
+                        "grain_code": current_grain["code"] if current_grain else None,
+                        "grain": current_grain["grain"] if current_grain else None,
+                        "texture": current_grain["texture"] if current_grain else None,
+                    },
+                )
+
+        # Machine display Grain Selection page par -> app SelectGrain screen
+        if is_grain_selection:
+            print(f"🌾 Emitting grain_selection_update for {device_id}")
+            grain_selection_devices[sn_lower] = time.time()
             socketio.emit(
-                "previous_grinding_update",
+                "grain_selection_update",
                 {
                     "serial_number": device_id,
-                    "status": "previous_grinding",
+                    "status": "grain_selection",
                     "message": message_text,
-                    "grain_code": current_grain["code"] if current_grain else None,
-                    "grain": current_grain["grain"] if current_grain else None,
-                    "texture": current_grain["texture"] if current_grain else None,
                 },
             )
 

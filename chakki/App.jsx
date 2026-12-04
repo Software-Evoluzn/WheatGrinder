@@ -21,8 +21,12 @@ import { getGrainConfig } from './src/services/grainLevels';
 const API_BASE_URL = IP_CONFIG.BASE_URL;
 
 // How long GrainConfirmationScreen shows its "Syncing with machine" loader
-// while waiting for fresh grain/texture values from the device.
+// while waiting for the machine's status message.
 const SYNC_TIMEOUT_MS = 6000;
+
+// MillingControlScreen se back aane ke baad itni der tak stray
+// "Pause Button Select Screen" ko ignore karo (warna user wapas milling pe phenk diya jayega)
+const LEFT_MILLING_GUARD_MS = 4000;
 
 // Global navigation ref — lets us navigate from outside any screen
 const navigationRef = createNavigationContainerRef();
@@ -40,26 +44,19 @@ const GRAIN_COMMANDS = {
   fada: 'fada',
 };
 
-// Params for GrainConfirmationScreen (same shape SelectGrainScreen passes),
-// using the grain + texture level currently set on the machine.
-const buildGrainParams = (grainId, deviceTexture) => {
+// Params for GrainConfirmationScreen (same shape SelectGrainScreen passes).
+// NOTE: Machine ka grinding level (texture) real-time NAHI liya jata.
+// Hamesha grain ka DEFAULT texture use hota hai; user SetGrindTexture se
+// jo select karega wahi screen par dikhega.
+const buildGrainParams = (grainId) => {
   if (!grainId || !GRAIN_COMMANDS[grainId]) return {};
   const cfg = getGrainConfig(grainId);
-
-  const t = Number(deviceTexture);
-  const hasTexture =
-    deviceTexture !== null &&
-    deviceTexture !== undefined &&
-    Number.isFinite(t) &&
-    t >= (cfg?.min ?? -Infinity) &&
-    t <= (cfg?.max ?? Infinity);
 
   return {
     grain: grainId,
     grainCommand: GRAIN_COMMANDS[grainId],
-    texture: hasTexture ? t : cfg?.default,
-    // device texture different from the grain's default -> "Selected Texture"
-    isTextureCustomized: hasTexture && t !== cfg?.default,
+    texture: cfg?.default,
+    isTextureCustomized: false,
   };
 };
 
@@ -75,8 +72,9 @@ const getTextureLabel = (level, cfg) => {
 
 // Grain params in the shape MillingControlScreen / ResumeGrinding use
 // (texture = FINE | MEDIUM | COARSE label, textureValue = numeric level).
-const millingGrainParams = (grainId, deviceTexture) => {
-  const p = buildGrainParams(grainId, deviceTexture);
+// Texture = grain ka default (machine ka level nahi).
+const millingGrainParams = (grainId) => {
+  const p = buildGrainParams(grainId);
   if (!p.grain) return {};
   return {
     grain: p.grain,
@@ -86,8 +84,8 @@ const millingGrainParams = (grainId, deviceTexture) => {
 };
 
 // Params for MillingControlScreen when START is pressed on the machine display.
-// Uses GrainConfirmationScreen's params if we are on it, else the grain +
-// texture last reported by the machine.
+// Uses GrainConfirmationScreen's params if we are on it (user ka selected
+// texture), else the grain last reported by the machine + default texture.
 const buildMillingParams = (device, route, latest) => {
   // Coming from ResumeGrinding: its params are already in milling shape
   if (route?.name === 'ResumeGrinding' && route.params?.grain) {
@@ -112,8 +110,8 @@ const buildMillingParams = (device, route, latest) => {
   const cfg = getGrainConfig(grainId);
   const level = Number(
     fromConfirm
-      ? fromConfirm.texture ?? cfg?.default ?? 5
-      : buildGrainParams(grainId, latest?.texture).texture ?? 5
+      ? fromConfirm.texture ?? cfg?.default ?? 5 // user ka selected / default
+      : cfg?.default ?? 5 // machine ka level ignore -> default
   );
 
   return {
@@ -141,8 +139,8 @@ const App = () => {
   const userDevicesRef = useRef({ customerId: null, devices: [] });
   const socketRef = useRef(null);
 
-  // Latest grain + texture reported by each device:
-  // { 'softelf0c09a': { grain: 'chana_dal', texture: 7 } }
+  // Latest grain reported by each device (texture intentionally NOT stored):
+  // { 'softelf0c09a': { grain: 'chana_dal' } }
   const deviceGrainRef = useRef({});
 
   // last time we opened MillingControlScreen for a device (avoid double navigate)
@@ -150,6 +148,10 @@ const App = () => {
 
   // "Syncing with machine" loader on GrainConfirmationScreen
   const syncTimersRef = useRef({});
+
+  // Current route name + kab user MillingControlScreen se nikla
+  const routeNameRef = useRef(null);
+  const leftMillingAtRef = useRef(0);
 
   const setSyncing = (sn, value) => {
     if (!navigationRef.isReady()) return;
@@ -241,10 +243,14 @@ const App = () => {
       console.log('Global Socket Connected');
       const devices = await loadUserDevices();
 
-      // The machine may have announced "Previous Grinding" while the app was closed
+      // The machine may have announced "Previous Grinding" / "Grain Selection page"
+      // while the app was closed
       (devices || []).forEach((d) => {
         if (d?.serial_number) {
           socket.emit('check_previous_grinding', {
+            serial_number: d.serial_number,
+          });
+          socket.emit('check_grain_selection', {
             serial_number: d.serial_number,
           });
         }
@@ -342,35 +348,6 @@ const App = () => {
       });
     });
 
-    // Global "Self Cleaning is Done" listener.
-    // Device msg: {device_id:softelF0C09A:Self Cleaning is Done, Please discard contents from collection bowl}
-    // -> open SelectGrain screen
-    socket.on('cleaning_done_update', async (data) => {
-      if (!data?.serial_number) return;
-
-      const incomingSN = data.serial_number.toLowerCase();
-
-      // Only for a logged-in user who owns this device
-      const device = await findUserDevice(incomingSN);
-      if (!device) return;
-
-      // Clear server flag so it isn't replayed
-      socket.emit('clear_cleaning_done', {
-        serial_number: data.serial_number,
-      });
-
-      if (!navigationRef.isReady()) return;
-
-      // Already on SelectGrain -> avoid duplicate navigation
-      const currentRoute = navigationRef.getCurrentRoute();
-      if (currentRoute?.name === 'SelectGrain') return;
-
-      navigationRef.navigate('SelectGrain', {
-        serialNumber: device.serial_number,
-        device: device,
-      });
-    });
-
     // Global "Do you want to Start or Change Grinding Setting" listener.
     // Device msg: {device_id:softelF0C09A:Do you want to Start or Change Grinding Setting}
     // -> open GrainConfirmationScreen screen
@@ -390,9 +367,8 @@ const App = () => {
 
       if (!navigationRef.isReady()) return;
 
-      // Already on GrainConfirmationScreen -> no navigation needed; the device
-      // display changed again, so show the loader until fresh values arrive
-      // ('grain_code_update' below applies them).
+      // Already on GrainConfirmationScreen -> no navigation needed; show the
+      // loader until the machine's next status message ('grain_code_update').
       const currentRoute = navigationRef.getCurrentRoute();
       if (currentRoute?.name === 'GrainConfirmationScreen') {
         startSyncing(incomingSN);
@@ -400,94 +376,84 @@ const App = () => {
         return;
       }
 
-      // Grain + texture currently set on the machine (from its 10s status message)
+      // Grain currently set on the machine; texture = grain ka default
       const latest = deviceGrainRef.current[incomingSN] || {};
       const grainId = data.grain || latest.grain;
-      const texture = data.texture ?? latest.texture;
 
       navigationRef.navigate('GrainConfirmationScreen', {
         serialNumber: device.serial_number,
         device: device,
-        ...buildGrainParams(grainId, texture),
+        ...buildGrainParams(grainId),
         deviceSyncing: true, // loader until the next status message arrives
       });
 
       startSyncing(incomingSN);
     });
 
-    // Live sync: device sends {device_id:<sn>:1.0.0:<texture>:0:0:<grainCode>}
-    // every ~10s. If grain or texture changes on the machine while the user is
-    // on GrainConfirmationScreen, update that screen's params.
+    // Device sends {device_id:<sn>:1.0.0:<texture>:0:0:<grainCode>} every ~10s.
+    // Sirf GRAIN sync hota hai. Texture (grinding level) real-time IGNORE —
+    // screen par default ya user ka selected texture hi rahega.
     socket.on('grain_code_update', (data) => {
       if (!data?.serial_number || !data.grain) return;
 
       const sn = data.serial_number.toLowerCase();
-      const prev = deviceGrainRef.current[sn];
-      const next = { grain: data.grain, texture: data.texture };
-      deviceGrainRef.current[sn] = next;
-
-      // A screen was opened before the machine reported its grain (e.g. app
-      // opened after power-on): fill it from the first status message.
-      if (navigationRef.isReady()) {
-        const cur = navigationRef.getCurrentRoute();
-        if (
-          cur?.params?.grainUnknown &&
-          (cur.params.serialNumber || '').toLowerCase() === sn
-        ) {
-          let fill = null;
-          if (
-            cur.name === 'MillingControlScreen' ||
-            cur.name === 'ResumeGrinding'
-          ) {
-            fill = millingGrainParams(next.grain, next.texture);
-          } else if (cur.name === 'GrainConfirmationScreen') {
-            fill = buildGrainParams(next.grain, next.texture);
-          }
-          if (fill && fill.grain) {
-            navigationRef.dispatch({
-              ...CommonActions.setParams({ ...fill, grainUnknown: false }),
-              source: cur.key,
-            });
-            return;
-          }
-        }
-      }
-
-      // First reading -> nothing to compare with
-      if (!prev) return;
-
-      const grainChanged = prev.grain !== next.grain;
-      const textureChanged = prev.texture !== next.texture;
-      if (!grainChanged && !textureChanged) return;
+      const prevGrain = deviceGrainRef.current[sn]?.grain;
+      deviceGrainRef.current[sn] = { grain: data.grain };
 
       if (!navigationRef.isReady()) return;
 
       const route = navigationRef.getCurrentRoute();
       const routeSN = (route?.params?.serialNumber || '').toLowerCase();
+      if (routeSN !== sn) return;
 
-      // Texture / grain changed on the machine display while milling
+      // A screen was opened before the machine reported its grain (e.g. app
+      // opened after power-on): fill grain from the first status message.
+      if (route?.params?.grainUnknown) {
+        let fill = null;
+        if (
+          route.name === 'MillingControlScreen' ||
+          route.name === 'ResumeGrinding'
+        ) {
+          fill = millingGrainParams(data.grain);
+        } else if (route.name === 'GrainConfirmationScreen') {
+          fill = buildGrainParams(data.grain);
+        }
+        if (fill && fill.grain) {
+          navigationRef.dispatch({
+            ...CommonActions.setParams({ ...fill, grainUnknown: false }),
+            source: route.key,
+          });
+          return;
+        }
+      }
+
+      const grainChanged = !!prevGrain && prevGrain !== data.grain;
+
+      // Grain same hai -> kuch update nahi (texture change ignore).
+      // GrainConfirmation par loader chal raha ho to band kar do.
+      if (!grainChanged) {
+        if (
+          route?.name === 'GrainConfirmationScreen' &&
+          syncTimersRef.current[sn]
+        ) {
+          stopSyncing(sn);
+          setSyncing(sn, false);
+        }
+        return;
+      }
+
+      // Grain machine par badla -> naya grain + uska DEFAULT texture
       if (
         route?.name === 'MillingControlScreen' ||
         route?.name === 'ResumeGrinding'
       ) {
-        if (routeSN !== sn) return;
-
-        const p = buildGrainParams(next.grain, next.texture);
-        if (!p.grain) return;
-        if (
-          route.params?.grain === p.grain &&
-          route.params?.textureValue === p.texture
-        ) {
-          return;
-        }
+        if (route.params?.grain === data.grain) return;
 
         navigationRef.dispatch({
           ...CommonActions.setParams({
-            grain: p.grain,
-            texture: getTextureLabel(p.texture, getGrainConfig(p.grain)), // FINE | MEDIUM | COARSE
-            textureValue: p.texture, // numeric level
-            // Grain switched -> drop values that belonged to the previous grain
-            ...(grainChanged ? { grainName: undefined, flowRate: undefined } : {}),
+            ...millingGrainParams(data.grain),
+            grainName: undefined,
+            flowRate: undefined,
           }),
           source: route.key,
         });
@@ -495,28 +461,19 @@ const App = () => {
       }
 
       if (route?.name !== 'GrainConfirmationScreen') return;
-      if (routeSN !== sn) return;
 
-      const params = buildGrainParams(next.grain, next.texture);
-      if (!params.grain) return;
-      if (
-        route.params?.grain === params.grain &&
-        route.params?.texture === params.texture
-      ) {
+      stopSyncing(sn);
+
+      if (route.params?.grain === data.grain) {
+        setSyncing(sn, false);
         return;
       }
 
-      // Grain switched -> drop values that belonged to the previous grain
-      const reset = grainChanged
-        ? { grainName: undefined, flowRate: undefined }
-        : {};
-
-      // Fresh values arrived -> apply them and hide the loader
-      stopSyncing(sn);
       navigationRef.dispatch({
         ...CommonActions.setParams({
-          ...params,
-          ...reset,
+          ...buildGrainParams(data.grain),
+          grainName: undefined,
+          flowRate: undefined,
           deviceSyncing: false,
         }),
         source: route.key,
@@ -545,18 +502,49 @@ const App = () => {
       const route = navigationRef.getCurrentRoute();
       if (route?.name === 'ResumeGrinding') return;
 
-      // Previous grain + texture (same grain resumes after the power cut)
+      // Previous grain (same grain resumes after the power cut), default texture
       const latest = deviceGrainRef.current[sn];
       const grainId = data.grain || latest?.grain;
-      const texture = data.texture ?? latest?.texture;
       const grainParams = grainId
-        ? millingGrainParams(grainId, texture)
+        ? millingGrainParams(grainId)
         : { grain: 'wheat', grainUnknown: true }; // filled from next status message
 
       navigationRef.navigate('ResumeGrinding', {
         serialNumber: device.serial_number,
         device: device,
         ...grainParams,
+      });
+    });
+
+    // Global listener: machine display "Grain Selection page" par gaya.
+    //   {device_id:<sn>:Grain Selection page}
+    // -> open SelectGrain screen
+    socket.on('grain_selection_update', async (data) => {
+      if (!data?.serial_number) return;
+
+      const sn = data.serial_number.toLowerCase();
+
+      // Only for a logged-in user who owns this device
+      const device = await findUserDevice(sn);
+      if (!device) return;
+
+      // Clear server flag so it isn't replayed
+      socket.emit('clear_grain_selection', {
+        serial_number: data.serial_number,
+      });
+
+      if (!navigationRef.isReady()) return;
+
+      // Already on SelectGrain -> avoid duplicate navigation
+      const route = navigationRef.getCurrentRoute();
+      if (route?.name === 'SelectGrain') return;
+
+      // GrainConfirmation ka "Syncing" loader band karo
+      stopSyncing(sn);
+
+      navigationRef.navigate('SelectGrain', {
+        serialNumber: device.serial_number,
+        device: device,
       });
     });
 
@@ -589,6 +577,46 @@ const App = () => {
       );
     });
 
+    // Global listener: DWIN par "Start or Change Texture" screen se aage badhne par
+    // machine bhejti hai {device_id:<sn>:Pause Button Select Screen}
+    // -> MillingControlScreen kholo, PAUSE active.
+    // (Agar user already MillingControlScreen par hai to woh screen khud handle karti hai.)
+    socket.on('pause_status_update', async (data) => {
+      if (!data?.serial_number || data.status !== 'pause_screen') return;
+
+      const sn = data.serial_number.toLowerCase();
+
+      // Only for a logged-in user who owns this device
+      const device = await findUserDevice(sn);
+      if (!device) return;
+
+      if (!navigationRef.isReady()) return;
+
+      const route = navigationRef.getCurrentRoute();
+
+      // Milling screen khud pause_status_update handle karti hai
+      if (route?.name === 'MillingControlScreen') return;
+      // Milling se texture change karne gaye hain -> woh flow khud wapas aata hai
+      if (route?.name === 'SetGrindTexture' && route.params?.fromMilling) return;
+
+      // User abhi abhi Milling se back aaya (backButton publish hua) -> stray message ignore
+      if (Date.now() - leftMillingAtRef.current < LEFT_MILLING_GUARD_MS) return;
+
+      // Same event baar baar aaye to sirf ek baar navigate
+      const now = Date.now();
+      if (now - (millingNavRef.current[sn] || 0) < 3000) return;
+      millingNavRef.current[sn] = now;
+
+      // GrainConfirmation ka "Syncing" loader band karo
+      stopSyncing(sn);
+
+      navigationRef.navigate('MillingControlScreen', {
+        ...buildMillingParams(device, route, deviceGrainRef.current[sn]),
+        waitForStart: false,   // "Please Wait" nahi chahiye
+        processState: 'PAUSE', // PAUSE button active
+      });
+    });
+
     return () => {
       Object.values(syncTimersRef.current).forEach(clearTimeout);
       syncTimersRef.current = {};
@@ -607,7 +635,24 @@ const App = () => {
 
   return (
     <>
-      <NavigationContainer ref={navigationRef}>
+      <NavigationContainer
+        ref={navigationRef}
+        onReady={() => {
+          routeNameRef.current = navigationRef.getCurrentRoute()?.name;
+        }}
+        onStateChange={() => {
+          const prev = routeNameRef.current;
+          const cur = navigationRef.getCurrentRoute()?.name;
+          if (
+            prev === 'MillingControlScreen' &&
+            cur !== 'MillingControlScreen' &&
+            cur !== 'SetGrindTexture'
+          ) {
+            leftMillingAtRef.current = Date.now();
+          }
+          routeNameRef.current = cur;
+        }}
+      >
         <AppNavigator />
       </NavigationContainer>
 
