@@ -43,27 +43,37 @@ def register_customer():
 
 @auth_bp.route('/login', methods=['POST'])
 def login_customer():
-    data = request.json
-    email = data.get('email')
-    password = data.get('password')
+    data = request.get_json(silent=True) or {}
+    email = (data.get('email') or '').strip().lower()
+    password = data.get('password') or ''
+
+    if not email or not password:
+        return jsonify({"error": "Email and password are required"}), 400
 
     try:
         cur = get_cursor()
         cur.execute("SELECT * FROM customers WHERE email=%s", (email,))
         customer = cur.fetchone()
 
-        if customer and check_password_hash(customer['password'], password):
-            return jsonify({
-                "message": "Login Successful",
-                "customer_id": customer['customer_id'],    
-                "name": customer['name'],
-                "mobile": customer['mobile'],
-                "email": customer['email']
-            }), 200
-        
-        return jsonify({"error": "Invalid credentials"}), 401
+        # Email database mein hai hi nahi
+        if not customer:
+            return jsonify({"error": "User not registered"}), 404
+
+        # User hai, par password galat
+        if not check_password_hash(customer['password'], password):
+            return jsonify({"error": "Invalid credentials"}), 401
+
+        return jsonify({
+            "message": "Login Successful",
+            "customer_id": customer['customer_id'],
+            "name": customer['name'],
+            "mobile": customer['mobile'],
+            "email": customer['email']
+        }), 200
+
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        print("Login error:", str(e))
+        return jsonify({"error": "Something went wrong. Please try again."}), 500
 
 # ==========================================
 # ENABLE BIOMETRIC (Save Public Key & bio_device_id)

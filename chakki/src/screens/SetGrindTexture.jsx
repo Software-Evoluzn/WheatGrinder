@@ -149,45 +149,73 @@ const SetGrindTexture = ({ navigation, route }) => {
     if (sending) return;
     setSending(true);
 
+    let previousTexture = null;
+    let textureSaved = false;
+
     try {
       const serialNumber = await resolveSerialNumber(route);
+
+      // Publish se PEHLE save karo, taaki Milling screen beech mein khule to nayi value padhe
+      previousTexture = await AsyncStorage.getItem('milling_texture');
+      await AsyncStorage.setItem(
+        'milling_texture',
+        JSON.stringify({
+          grain: String(grainId),
+          textureValue: textureLevel,
+          texture: getTextureLabel(),
+        })
+      );
+      textureSaved = true;
+
       const res = await sendDeviceCommand(serialNumber, 'grindingLevel', { value: textureLevel });
 
       if (!res?.success) {
         throw new Error(res?.error || 'Could not send grinding level to machine');
       }
 
+      // MAIN FIX: is beech App.jsx ne dusri screen khol di ho to wapas navigate mat karo
+      if (!navigation.isFocused()) return;
+
+      const common = {
+        grain: grainId,
+        grainName: grainDisplayName,
+        flowRate: route?.params?.flowRate,
+        serialNumber,
+      };
+
       if (fromMilling) {
         // Agar MillingControlScreen se aaye the, toh wahi wapas jao
         navigation.navigate({
           name: 'MillingControlScreen',
           params: {
-            grain: grainId,
-            grainName: grainDisplayName,
+            ...common,
             texture: getTextureLabel(),
             textureValue: textureLevel,
-            flowRate: route?.params?.flowRate,
-            serialNumber,
             processState: route?.params?.processState,
           },
           merge: true,
         });
       } else {
-        // Agar GrainConfirmationScreen se aaye the, toh wahi wapas jao updated texture ke saath
+        // Agar GrainConfirmationScreen se aaye the, toh wahi wapas jao
         navigation.navigate({
-          name: 'GrainConfirmationScreen', // ⚠️ Apne navigator mein registered exact screen name check kar lein
+          name: 'GrainConfirmationScreen',
           params: {
-            grain: grainId,
-            grainName: grainDisplayName,
-            texture: textureLevel, // GrainConfirmationScreen numeric level expect karta hai
-            flowRate: route?.params?.flowRate,
-            serialNumber,
+            ...common,
+            texture: textureLevel,
             isTextureCustomized: true,
           },
           merge: true,
         });
       }
     } catch (e) {
+      // Command fail hua to purani value wapas rakho
+      if (textureSaved) {
+        if (previousTexture) {
+          await AsyncStorage.setItem('milling_texture', previousTexture);
+        } else {
+          await AsyncStorage.removeItem('milling_texture');
+        }
+      }
       setErrorMsg(e.message);
     } finally {
       setSending(false);

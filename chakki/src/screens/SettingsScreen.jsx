@@ -250,7 +250,7 @@ const SettingsScreen = ({ navigation }) => {
         </View>
 
         {/* Notifications Section */}
-        <View style={styles.section}>
+        {/* <View style={styles.section}>
           <SectionLabel icon="bell" title="Notifications & Alerts" />
 
           <Card padded={false} style={styles.cardInner}>
@@ -354,7 +354,7 @@ const SettingsScreen = ({ navigation }) => {
               />
             ) : null}
           </Card>
-        </View>
+        </View> */}
 
         {/* Devices Section */}
         <View style={styles.section}>

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -9,8 +9,10 @@ import {
   Modal,
   Animated,
   Easing,
+  BackHandler,
 } from 'react-native';
 
+import { useFocusEffect } from '@react-navigation/native';
 import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -43,7 +45,10 @@ import { getGrainConfig } from '../services/grainLevels';
 const BRAND_GREEN = '#7DC24D';
 const BRAND_PURPLE = '#3E1A5B';
 
-// ======================================================
+// Home screen route name (App.jsx ke <Stack.Screen name="..."> se match hona chahiye)
+const HOME_ROUTE = 'Main';
+
+// ========================M==============================
 // HEADER MENU
 // ======================================================
 
@@ -291,6 +296,28 @@ const SelectGrainScreen = ({ navigation, route }) => {
   const serialNumber = route?.params?.serialNumber;
 
   // ====================================================
+  // BACK -> HOME SCREEN
+  // ====================================================
+
+  const handleBack = useCallback(() => {
+    navigation.reset({
+      index: 0,
+      routes: [{ name: HOME_ROUTE, params: { serialNumber } }],
+    });
+  }, [navigation, serialNumber]);
+
+  // Android hardware back button bhi Home par jaaye
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        handleBack();
+        return true;
+      });
+      return () => sub.remove();
+    }, [handleBack])
+  );
+
+  // ====================================================
   // SCROLL INDICATOR LOGIC
   // ====================================================
 
@@ -485,9 +512,7 @@ const SelectGrainScreen = ({ navigation, route }) => {
       <MainHeader
         greeting="Machine Setup"
         title="Select Grain"
-        onBack={
-          navigation?.goBack ? () => navigation.goBack() : undefined
-        }
+        onBack={handleBack}
         backButtonStyle={styles.backButton}
         right={<HeaderMenu />}
       />

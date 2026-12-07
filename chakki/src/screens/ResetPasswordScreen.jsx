@@ -1,23 +1,9 @@
 // =============================================================================
 //  ResetPasswordScreen
-// -----------------------------------------------------------------------------
-//  MERGED (Developer 1 + Developer 2):
-//    Same situation as VerifyOtpScreen — the two versions differ in exactly two
-//    spots, everything else is byte-identical:
-//      1. SafeAreaView import — Developer 1: 'react-native-safe-area-context'
-//         (kept, matches the rest of the merged app). Developer 2: core RN.
-//      2. Footer — Developer 1: shared <AppFooter variant="onDark" inline />
-//         (kept). Developer 2: plain <Text>Powered by EVOLUZN</Text>.
-//
-//    All logic/API/validation preserved exactly:
-//      • new + confirm password with Feather eye-toggle visibility
-//      • validations: both required, min 6 chars, must match, email+otp present
-//      • POST ${API_BASE_URL}/reset-password { email, otp, new_password }
-//      • success -> navigate('Login');  "Login" link -> navigate('LoginScreen')
-//      • loading state, Alert error handling, keyboard dismiss
-//    Developer 2's footerBrandText style is retained below (unused with
-//    AppFooter) so reverting to the plain-text footer is a one-line change.
-//    The capture.png logo require() path is unchanged.
+//  - Strong password rules (same as Sign Up and the backend):
+//    8+ chars, upper, lower, number, special character, no spaces
+//  - Live checklist while typing
+//  - Inline error messages under each field
 // =============================================================================
 import React, { useState } from 'react';
 import {
@@ -39,45 +25,78 @@ import IP_CONFIG from '../services/ip.json';
 import { PrimaryButton, AppFooter } from './ui';
 import { colors, spacing, radii, typography, shadows } from './theme';
 
-// ⚠️ Update with your local IP or backend URL
-// Android Emulator: 'http://10.0.2.2:5007'
-// iOS Simulator: 'http://localhost:5007'
 const API_BASE_URL = IP_CONFIG.BASE_URL;
+
+// ==========================================
+// PASSWORD VALIDATION
+// ==========================================
+const getPasswordChecks = (pwd) => ({
+  length: pwd.length >= 8,
+  upper: /[A-Z]/.test(pwd),
+  lower: /[a-z]/.test(pwd),
+  number: /\d/.test(pwd),
+  special: /[^A-Za-z0-9]/.test(pwd),
+  noSpace: !/\s/.test(pwd),
+});
+
+const isPasswordStrong = (pwd) =>
+  Object.values(getPasswordChecks(pwd)).every(Boolean);
+
+// Compact row for the live checklist
+const Rule = ({ ok, text }) => (
+  <View style={styles.ruleItem}>
+    <Feather
+      name={ok ? 'check-circle' : 'circle'}
+      size={12}
+      color={ok ? '#2E9B3E' : colors.textMuted}
+    />
+    <Text style={[styles.ruleText, ok && styles.ruleTextOk]}>{text}</Text>
+  </View>
+);
 
 const ResetPasswordScreen = ({ route, navigation }) => {
   // Receive params passed from VerifyOtpScreen
-  const email = route?.params?.email || '';
+  const email = (route?.params?.email || '').trim().toLowerCase();
   const otp = route?.params?.otp || '';
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [errors, setErrors] = useState({});
 
   // Toggle visible passwords
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
+  const checks = getPasswordChecks(newPassword);
+
+  const clearError = (field) =>
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev));
+
   const handleResetPassword = async () => {
+    if (loading) return; // block double taps
+
     // 1. Client-side validations
-    if (!newPassword || !confirmPassword) {
-      Alert.alert('Error', 'Please fill in both password fields.');
-      return;
-    }
-
-    if (newPassword.length < 6) {
-      Alert.alert('Error', 'Password must be at least 6 characters long.');
-      return;
-    }
-
-    if (newPassword !== confirmPassword) {
-      Alert.alert('Error', 'Passwords do not match.');
-      return;
-    }
-
     if (!email || !otp) {
       Alert.alert('Error', 'Session expired. Please restart the forgot password process.');
       return;
     }
+
+    const formErrors = {};
+
+    if (!newPassword) formErrors.newPassword = 'Please enter a new password';
+    else if (!isPasswordStrong(newPassword))
+      formErrors.newPassword = 'Password does not meet all the requirements below';
+
+    if (!confirmPassword) formErrors.confirmPassword = 'Please confirm your password';
+    else if (newPassword !== confirmPassword)
+      formErrors.confirmPassword = 'Passwords do not match';
+
+    if (Object.keys(formErrors).length > 0) {
+      setErrors(formErrors);
+      return;
+    }
+    setErrors({});
 
     setLoading(true);
 
@@ -103,14 +122,18 @@ const ResetPasswordScreen = ({ route, navigation }) => {
             text: 'Login Now',
             onPress: () => {
               if (navigation?.navigate) {
-                // Navigates back to your Login screen
                 navigation.navigate('Login');
               }
             },
           },
         ]);
       } else {
-        Alert.alert('Error', data.error || 'Failed to reset password.');
+        // Show server password-rule errors under the field, others as an alert
+        if (response.status === 400 && /password/i.test(data.error || '')) {
+          setErrors({ newPassword: data.error });
+        } else {
+          Alert.alert('Error', data.error || 'Failed to reset password.');
+        }
       }
     } catch (error) {
       console.error('Reset Password Error:', error);
@@ -151,8 +174,6 @@ const ResetPasswordScreen = ({ route, navigation }) => {
               </Text>
             </TouchableOpacity>
 
-            {/* [MERGE] Developer 1 shared footer. Developer 2 used:
-                <Text style={styles.footerBrandText}>Powered by EVOLUZN</Text> */}
             <AppFooter variant="onDark" inline />
           </View>
 
@@ -162,15 +183,24 @@ const ResetPasswordScreen = ({ route, navigation }) => {
             <Text style={styles.cardSubtitle}>Create a new password for your account</Text>
 
             {/* NEW PASSWORD INPUT */}
-            <View style={styles.inputContainer}>
+            <View
+              style={[
+                styles.inputContainer,
+                errors.newPassword && styles.inputContainerError,
+              ]}
+            >
               <TextInput
                 style={styles.passwordInput}
                 placeholder="New Password"
                 placeholderTextColor={colors.textMuted}
                 value={newPassword}
-                onChangeText={setNewPassword}
+                onChangeText={(t) => {
+                  setNewPassword(t);
+                  clearError('newPassword');
+                }}
                 secureTextEntry={!showNewPassword}
                 autoCapitalize="none"
+                autoCorrect={false}
                 editable={!loading}
               />
               <TouchableOpacity
@@ -181,17 +211,41 @@ const ResetPasswordScreen = ({ route, navigation }) => {
                 <Feather name={showNewPassword ? 'eye-off' : 'eye'} size={18} color={colors.primary} />
               </TouchableOpacity>
             </View>
+            {!!errors.newPassword && (
+              <Text style={styles.errorText}>{errors.newPassword}</Text>
+            )}
+
+            {/* LIVE PASSWORD RULES CHECKLIST */}
+            {newPassword.length > 0 && (
+              <View style={styles.rulesBox}>
+                <Rule ok={checks.length} text="8+ characters" />
+                <Rule ok={checks.upper} text="Uppercase (A-Z)" />
+                <Rule ok={checks.lower} text="Lowercase (a-z)" />
+                <Rule ok={checks.number} text="Number (0-9)" />
+                <Rule ok={checks.special} text="Special (!@#$%)" />
+                <Rule ok={checks.noSpace} text="No spaces" />
+              </View>
+            )}
 
             {/* CONFIRM PASSWORD INPUT */}
-            <View style={styles.inputContainer}>
+            <View
+              style={[
+                styles.inputContainer,
+                errors.confirmPassword && styles.inputContainerError,
+              ]}
+            >
               <TextInput
                 style={styles.passwordInput}
                 placeholder="Confirm New Password"
                 placeholderTextColor={colors.textMuted}
                 value={confirmPassword}
-                onChangeText={setConfirmPassword}
+                onChangeText={(t) => {
+                  setConfirmPassword(t);
+                  clearError('confirmPassword');
+                }}
                 secureTextEntry={!showConfirmPassword}
                 autoCapitalize="none"
+                autoCorrect={false}
                 editable={!loading}
               />
               <TouchableOpacity
@@ -202,6 +256,9 @@ const ResetPasswordScreen = ({ route, navigation }) => {
                 <Feather name={showConfirmPassword ? 'eye-off' : 'eye'} size={18} color={colors.primary} />
               </TouchableOpacity>
             </View>
+            {!!errors.confirmPassword && (
+              <Text style={styles.errorText}>{errors.confirmPassword}</Text>
+            )}
 
             {/* SUBMIT BUTTON */}
             <PrimaryButton
@@ -255,7 +312,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingTop: 140,
+    paddingTop: 200, // extra space: the card is taller now (checklist + errors)
     paddingBottom: spacing.xxl,
   },
   backToLoginText: {
@@ -267,23 +324,16 @@ const styles = StyleSheet.create({
     color: colors.textOnPrimary,
     fontWeight: '700',
   },
-  // [Developer 2] retained so the plain-text footer can be restored easily.
-  footerBrandText: {
-    color: 'rgba(255,255,255,0.7)',
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.5,
-  },
 
   /* OVERLAY CARD DESIGN */
   cardContainer: {
     position: 'absolute',
-    top: '26%',
+    top: '20%',
     left: '8%',
     right: '8%',
     backgroundColor: colors.surface,
     borderRadius: radii.xl,
-    paddingVertical: spacing.xxl,
+    paddingVertical: spacing.xl,
     paddingHorizontal: spacing.xl,
     borderWidth: 1,
     borderColor: colors.border,
@@ -302,7 +352,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.textSecondary,
     textAlign: 'center',
-    marginBottom: spacing.xl,
+    marginBottom: spacing.lg,
     lineHeight: 18,
   },
 
@@ -319,6 +369,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     marginBottom: spacing.md,
   },
+  inputContainerError: {
+    borderColor: '#D32F2F',
+  },
   passwordInput: {
     flex: 1,
     height: '100%',
@@ -328,5 +381,34 @@ const styles = StyleSheet.create({
   },
   eyeButton: {
     paddingLeft: spacing.md,
+  },
+
+  /* ERRORS + CHECKLIST */
+  errorText: {
+    color: '#D32F2F',
+    fontSize: 12,
+    marginTop: -spacing.sm,
+    marginBottom: spacing.sm,
+    marginLeft: 2,
+  },
+  rulesBox: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: -spacing.xs,
+    marginBottom: spacing.md,
+  },
+  ruleItem: {
+    width: '50%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 3,
+  },
+  ruleText: {
+    marginLeft: 5,
+    fontSize: 11,
+    color: colors.textMuted,
+  },
+  ruleTextOk: {
+    color: '#2E9B3E',
   },
 });

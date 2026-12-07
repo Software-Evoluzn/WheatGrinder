@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { StyleSheet, Text, View, Pressable, Modal, ActivityIndicator, BackHandler, Animated, Easing } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -288,10 +289,26 @@ const MillingControlScreen = ({ navigation, route }) => {
   const grainId = String(route?.params?.grain || 'wheat');
   const selectedGrain = String(route?.params?.grainName || grainId);
 
-  const rawTexture = route?.params?.texture;
+  // Texture saved by SetGrindTexture / GrainConfirmationScreen.
+  // Re-read every time this screen gets focus.
+  const [savedTexture, setSavedTexture] = useState(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      AsyncStorage.getItem('milling_texture')
+        .then((raw) => setSavedTexture(raw ? JSON.parse(raw) : null))
+        .catch((e) => console.log('Texture load failed:', e.message));
+    }, [])
+  );
+
+  const saved = savedTexture?.grain === grainId ? savedTexture : null;
+
+  const rawTexture = saved?.texture ?? route?.params?.texture;
   const selectedTexture =
     typeof rawTexture === 'string' && rawTexture ? rawTexture.toUpperCase() : 'FINE';
-  const textureValue = route?.params?.textureValue;
+  const textureValue = saved?.textureValue ?? route?.params?.textureValue;
+
+  console.log('Milling params:', route?.key, route?.params, 'saved:', savedTexture);
 
   // Flow rate is only used for the "others" grain
   const flowRate = route?.params?.flowRate;
@@ -300,13 +317,43 @@ const MillingControlScreen = ({ navigation, route }) => {
   // GrainConfirmationScreen sends waitForStart: true after publishing startGrinding.
   // The screen then shows "Please Wait" until the machine confirms the start.
   const waitForStart =
-  route?.params?.waitForStart === true || route?.params?.waitForStart === 'true';
+    route?.params?.waitForStart === true || route?.params?.waitForStart === 'true';
 
   const [processState, setProcessState] = useState(
     waitForStart ? null : (route?.params?.processState ?? null)
   ); // null | 'START' | 'PAUSE'
   const [pendingAction, setPendingAction] = useState(waitForStart ? 'START' : null); // null | 'START' | 'PAUSE'
   const [isLoading, setIsLoading] = useState(waitForStart);
+  // Loading popup animation — UI only
+  const loaderProgress = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!isLoading) {
+      loaderProgress.setValue(0);
+      return;
+    }
+
+    const progressAnimation = Animated.loop(
+      Animated.timing(loaderProgress, {
+        toValue: 1,
+        duration: 1700,
+        easing: Easing.inOut(Easing.ease),
+        useNativeDriver: true,
+      })
+    );
+
+    progressAnimation.start();
+
+    return () => {
+      progressAnimation.stop();
+      loaderProgress.setValue(0);
+    };
+  }, [isLoading, loaderProgress]);
+
+  const loaderTranslateX = loaderProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-110, 300],
+  });
   const [error, setError] = useState(null);
   const [backWarningOpen, setBackWarningOpen] = useState(false);
 
@@ -341,7 +388,7 @@ const MillingControlScreen = ({ navigation, route }) => {
           socketRef.current?.emit('check_start', { serial_number: sn });
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -704,16 +751,16 @@ const MillingControlScreen = ({ navigation, route }) => {
 
   const statusLabel =
     isLoading ? 'Please Wait...'
-    : pendingAction === 'START' ? 'Starting'
-    : pendingAction === 'PAUSE' ? 'Pausing'
-    : processState === 'START' ? 'Running'
-    : processState === 'PAUSE' ? 'Paused'
-    : 'Ready';
+      : pendingAction === 'START' ? 'Starting'
+        : pendingAction === 'PAUSE' ? 'Pausing'
+          : processState === 'START' ? 'Running'
+            : processState === 'PAUSE' ? 'Paused'
+              : 'Ready';
 
   const backWarningTitle =
     pendingAction === 'START' ? 'Starting Machine'
-    : pendingAction === 'PAUSE' || isLoading ? 'Pausing Machine'
-    : 'Milling in Progress';
+      : pendingAction === 'PAUSE' || isLoading ? 'Pausing Machine'
+        : 'Milling in Progress';
 
   const backWarningMessage =
     pendingAction === 'START'
@@ -829,6 +876,7 @@ const MillingControlScreen = ({ navigation, route }) => {
         </View>
       </View>
 
+
       {/* Progress Dialog (Spinner Modal) */}
       <Modal
         transparent
@@ -838,9 +886,62 @@ const MillingControlScreen = ({ navigation, route }) => {
       >
         <View style={styles.loaderOverlay}>
           <View style={styles.loaderCard}>
-            <ActivityIndicator size="large" color={colors.primary} />
-            <Text style={styles.loaderTitle}>Please Wait</Text>
-            <Text style={styles.loaderSubtitle}>Communicating with machine...</Text>
+
+            {/* Machine Communication Icon */}
+            <View style={styles.loaderIconContainer}>
+              <View style={styles.loaderMachineIcon}>
+                <Feather
+                  name="wifi"
+                  size={18}
+                  color={colors.primary}
+                />
+
+                <Feather
+                  name="cpu"
+                  size={30}
+                  color={colors.primary}
+                />
+              </View>
+            </View>
+
+            {/* Popup Title */}
+            <Text style={styles.loaderTitle}>
+              Please Wait
+            </Text>
+
+            {/* Communication Message */}
+            <Text style={styles.loaderSubtitle}>
+              Connecting to the machine.{'\n'}
+              Please wait...
+            </Text>
+
+            {/* Animated Progress Bar */}
+            <View style={styles.loaderProgressTrack}>
+              <Animated.View
+                style={[
+                  styles.loaderProgressFill,
+                  {
+                    transform: [
+                      { translateX: loaderTranslateX },
+                    ],
+                  },
+                ]}
+              />
+            </View>
+
+            {/* Connection Status */}
+            <View style={styles.loaderStatusRow}>
+              <Feather
+                name="refresh-cw"
+                size={12}
+                color={colors.primary}
+              />
+
+              <Text style={styles.loaderStatusText}>
+                Establishing connection
+              </Text>
+            </View>
+
           </View>
         </View>
       </Modal>
@@ -856,7 +957,7 @@ const MillingControlScreen = ({ navigation, route }) => {
         onConfirm={() => setBackWarningOpen(false)}
       />
 
-      {/* Error dialog */}
+      {/* Error Dialog */}
       <AppDialog
         visible={!!error}
         onClose={() => setError(null)}
@@ -866,10 +967,10 @@ const MillingControlScreen = ({ navigation, route }) => {
         confirmLabel="OK"
         onConfirm={() => setError(null)}
       />
+
     </Screen>
   );
 };
-
 export default MillingControlScreen;
 
 const styles = StyleSheet.create({
@@ -1053,32 +1154,108 @@ const styles = StyleSheet.create({
     color: GREEN_DARK,
   },
 
-  // Spinner Dialog Styles
+  // ========================================
+  // Machine Communication Popup Styles
+  // ========================================
+
   loaderOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: 'rgba(24, 17, 32, 0.48)',
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: 24,
   },
+
   loaderCard: {
+    width: '100%',
+    maxWidth: 300,
     backgroundColor: colors.surface,
-    padding: spacing.xl,
-    borderRadius: radii.lg,
+    borderRadius: 24,
+    paddingTop: 28,
+    paddingBottom: 24,
+    paddingHorizontal: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    minWidth: 200,
-    ...shadows.card,
+
+    shadowColor: '#281C35',
+    shadowOffset: {
+      width: 0,
+      height: 10,
+    },
+    shadowOpacity: 0.18,
+    shadowRadius: 20,
+    elevation: 12,
   },
+
+  /* ---------- Machine Icon ---------- */
+
+  loaderIconContainer: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    backgroundColor: colors.primaryTint,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+
+  loaderMachineIcon: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+
+  /* ---------- Popup Text ---------- */
+
   loaderTitle: {
-    marginTop: spacing.md,
-    fontSize: 16,
-    fontWeight: '700',
+    fontSize: 22,
+    fontWeight: '800',
     color: colors.textPrimary,
+    textAlign: 'center',
+    letterSpacing: 0.2,
   },
+
   loaderSubtitle: {
-    marginTop: spacing.xs,
-    fontSize: 12,
+    marginTop: 12,
+    fontSize: 15,
+    fontWeight: '400',
     color: colors.textSecondary,
     textAlign: 'center',
+    lineHeight: 23,
+  },
+
+  /* ---------- Animated Progress Bar ---------- */
+
+  loaderProgressTrack: {
+    width: '100%',
+    height: 4,
+    borderRadius: 10,
+    backgroundColor: colors.primaryTint,
+    overflow: 'hidden',
+    marginTop: 25,
+  },
+
+  loaderProgressFill: {
+    width: '40%',
+    height: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 10,
+  },
+
+  /* ---------- Connection Status ---------- */
+
+  loaderStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 14,
+  },
+
+  loaderStatusText: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: colors.primary,
+    letterSpacing: 0.2,
   },
 });

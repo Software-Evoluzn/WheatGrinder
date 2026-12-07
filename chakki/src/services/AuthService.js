@@ -210,10 +210,10 @@ export const registerUser = async (
 
     console.log('REGISTER RESPONSE:', data);
 
-    if (!response.ok) {
-      throw new Error(
-        data.error || 'Registration failed'
-      );
+        if (!response.ok) {
+      const err = new Error(data.error || 'Registration failed');
+      err.status = response.status;
+      throw err;
     }
 
     return data;

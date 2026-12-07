@@ -235,40 +235,32 @@ const ProcessHero = () => {
 /* DoneHero                                                                   */
 /* -------------------------------------------------------------------------- */
 
+
 const DoneHero = ({ checkScale }) => (
   <View style={styles.hero}>
+    {/* Green completion glow */}
     <View
       style={[
         styles.glow,
         {
-          backgroundColor:
-            colors.successTint || colors.primaryTint,
+          backgroundColor: colors.successTint || colors.primaryTint,
           opacity: 0.5,
         },
       ]}
     />
 
+    {/* Fully completed green outer circle */}
     <View
       style={[
         styles.ringStatic,
         {
-          borderColor:
-            colors.successSubtle || colors.primarySubtle,
+          borderColor: BRAND_GREEN,
+          borderWidth: 6,
         },
       ]}
     />
 
-    <View
-      style={[
-        styles.ringArc,
-        {
-          borderColor:
-            colors.successTintBorder ||
-            colors.primaryTintBorder,
-        },
-      ]}
-    />
-
+    {/* Center checkmark */}
     <Animated.View
       style={[
         styles.checkCircle,
@@ -280,11 +272,12 @@ const DoneHero = ({ checkScale }) => (
       <Feather
         name="check"
         size={32}
-        color={colors.textOnPrimary}
+        color="#FFFFFF"
       />
     </Animated.View>
   </View>
 );
+
 
 /* -------------------------------------------------------------------------- */
 /* Main Screen Component                                                      */

@@ -19,17 +19,28 @@ import { colors, spacing, radii, typography, shadows } from './theme';
 
 const API_BASE_URL = IP_CONFIG.BASE_URL;
 
+const EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+
 const ForgotPasswordScreen = ({ navigation }) => {
   const [email, setEmail] = useState('');
+  const [emailError, setEmailError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const handleSendResetLink = async () => {
-    console.log('Reset link requested for:', email);
+    if (loading) return; // block double taps
 
-    if (!email.trim()) {
-      Alert.alert('Error', 'Please enter your registered email address');
+    const cleanEmail = email.trim().toLowerCase();
+    console.log('OTP requested for:', cleanEmail);
+
+    if (!cleanEmail) {
+      setEmailError('Please enter your registered email address');
       return;
     }
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      setEmailError('Please enter a valid email address');
+      return;
+    }
+    setEmailError('');
     setLoading(true);
 
     try {
@@ -38,7 +49,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: cleanEmail }),
       });
 
       const data = await response.json();
@@ -47,7 +58,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
         Alert.alert('Success', data.message || 'OTP sent to your email');
 
         if (navigation?.navigate) {
-          navigation.navigate('VerifyOtpScreen', { email: email.trim() });
+          navigation.navigate('VerifyOtpScreen', { email: cleanEmail });
         }
       } else {
         Alert.alert('Error', data.error || 'Failed to send OTP.');
@@ -100,26 +111,36 @@ const ForgotPasswordScreen = ({ navigation }) => {
           <View style={styles.cardContainer}>
             <Text style={styles.cardTitle}>Forgot Password</Text>
             <Text style={styles.cardSubtitle}>
-              Enter your registered email address to receive a password reset link
+              Enter your registered email address to receive a one-time password (OTP)
             </Text>
 
             {/* EMAIL INPUT FIELD */}
-            <View style={styles.inputContainer}>
+            <View
+              style={[
+                styles.inputContainer,
+                !!emailError && styles.inputContainerError,
+              ]}
+            >
               <TextInput
-                style={styles.emailInput}
+                style={[styles.emailInput, !!emailError && styles.emailInputError]}
                 placeholder="Enter your email"
                 placeholderTextColor={colors.textMuted}
                 value={email}
-                onChangeText={setEmail}
+                onChangeText={(t) => {
+                  setEmail(t);
+                  if (emailError) setEmailError('');
+                }}
                 keyboardType="email-address"
                 autoCapitalize="none"
                 autoCorrect={false}
+                editable={!loading}
               />
             </View>
+            {!!emailError && <Text style={styles.errorText}>{emailError}</Text>}
 
             {/* SUBMIT BUTTON */}
             <PrimaryButton
-              title="Send Reset Link"
+              title="Send OTP"
               onPress={handleSendResetLink}
               loading={loading}
               disabled={loading}
@@ -223,6 +244,12 @@ const styles = StyleSheet.create({
     width: '100%',
     marginBottom: spacing.lg,
   },
+  inputContainerError: {
+    marginBottom: spacing.xs,
+  },
+  emailInputError: {
+    borderColor: '#D32F2F',
+  },
   emailInput: {
     width: '100%',
     height: 52,
@@ -234,5 +261,11 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '500',
     color: colors.textPrimary,
+  },
+  errorText: {
+    color: '#D32F2F',
+    fontSize: 12,
+    marginBottom: spacing.md,
+    marginLeft: 2,
   },
 });

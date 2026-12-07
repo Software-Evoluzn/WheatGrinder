@@ -112,8 +112,14 @@ const buildMillingParams = (device, route, latest) => {
     };
   }
 
+  // GrainConfirmation ya SetGrindTexture ke params se grain / texture lo
+  const p = route?.params;
   const fromConfirm =
-    route?.name === 'GrainConfirmationScreen' ? route.params : null;
+    route?.name === 'GrainConfirmationScreen'
+      ? p
+      : route?.name === 'SetGrindTexture'
+        ? { ...p, texture: p?.textureValue ?? p?.texture }
+        : null;
 
   const grainId = fromConfirm?.grain || latest?.grain || 'wheat';
   const cfg = getGrainConfig(grainId);
@@ -433,6 +439,15 @@ const App = () => {
       // Already on GrainConfirmationScreen -> no navigation needed; show the
       // loader until the machine's next status message ('grain_code_update').
       const currentRoute = navigationRef.getCurrentRoute();
+
+      // Milling abhi abhi khuli hai to late/stray message se wapas mat jao
+      if (
+        currentRoute?.name === 'MillingControlScreen' &&
+        Date.now() - (millingNavRef.current[incomingSN] || 0) < 4000
+      ) {
+        return;
+      }
+
       if (currentRoute?.name === 'GrainConfirmationScreen') {
         startSyncing(incomingSN);
         setSyncing(incomingSN, true);

@@ -28,6 +28,135 @@ const RASOI_LOGO = require('../assets/images/capture12.png');
 
 const rnBiometrics = new ReactNativeBiometrics();
 
+// ==========================================
+// VALIDATION HELPERS
+// ==========================================
+// Common misspellings of popular email domains
+const EMAIL_TYPO_FIXES = {
+  'gmial.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gamil.com': 'gmail.com',
+  'gnail.com': 'gmail.com', 'gmaill.com': 'gmail.com', 'gmail.con': 'gmail.com',
+  'gmail.co': 'gmail.com', 'gmail.cm': 'gmail.com', 'gmail.comm': 'gmail.com',
+  'yahooo.com': 'yahoo.com', 'yaho.com': 'yahoo.com', 'yahoo.con': 'yahoo.com',
+  'hotmial.com': 'hotmail.com', 'hotmail.con': 'hotmail.com',
+  'outlok.com': 'outlook.com', 'outlook.con': 'outlook.com',
+};
+
+// Returns an error message, or null if the email looks valid
+const validateEmail = (value) => {
+  const mail = (value || '').trim().toLowerCase();
+  if (!mail) return 'Please enter email';
+  if (/\s/.test(mail)) return 'Email must not contain spaces';
+
+  const parts = mail.split('@');
+  if (parts.length !== 2) return 'Enter a valid email address (e.g. name@gmail.com)';
+  const [local, domain] = parts;
+
+  if (
+    !local ||
+    local.length > 64 ||
+    !/^[a-z0-9._%+-]+$/.test(local) ||
+    local.startsWith('.') ||
+    local.endsWith('.') ||
+    local.includes('..')
+  ) {
+    return 'Enter a valid email address (e.g. name@gmail.com)';
+  }
+
+  const labels = domain.split('.');
+  if (
+    labels.length < 2 ||
+    labels.some((l) => !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l)) ||
+    !/^[a-z]{2,24}$/.test(labels[labels.length - 1])
+  ) {
+    return 'Enter a valid email address (e.g. name@gmail.com)';
+  }
+
+  if (EMAIL_TYPO_FIXES[domain]) {
+    return `Did you mean ${local}@${EMAIL_TYPO_FIXES[domain]} ?`;
+  }
+
+  // Gmail usernames: 6-30 letters, numbers or dots
+  if (domain === 'gmail.com') {
+    const base = local.split('+')[0];
+    if (
+      base.length < 6 ||
+      base.length > 30 ||
+      !/^[a-z0-9.]+$/.test(base) ||
+      base.startsWith('.') ||
+      base.endsWith('.')
+    ) {
+      return 'Enter a valid Gmail address (6-30 letters, numbers or dots before @)';
+    }
+  }
+
+  return null;
+};
+const MOBILE_REGEX = /^[6-9]\d{9}$/; // Indian mobile numbers
+const NAME_REGEX = /^[A-Za-z][A-Za-z .'-]{1,49}$/;
+
+const getPasswordChecks = (pwd) => ({
+  length: pwd.length >= 8,
+  upper: /[A-Z]/.test(pwd),
+  lower: /[a-z]/.test(pwd),
+  number: /\d/.test(pwd),
+  special: /[^A-Za-z0-9]/.test(pwd),
+  noSpace: !/\s/.test(pwd),
+});
+
+const isPasswordStrong = (pwd) =>
+  Object.values(getPasswordChecks(pwd)).every(Boolean);
+
+const validateForm = ({ userName, mobileNumber, email, password, confirmPassword }) => {
+  const errors = {};
+  const name = userName.trim();
+  const mail = email.trim();
+  const mobile = mobileNumber.trim();
+
+  if (!name) errors.userName = 'Please enter your name';
+  else if (!NAME_REGEX.test(name)) errors.userName = 'Enter a valid name (letters only)';
+
+  if (!mobile) errors.mobileNumber = 'Please enter mobile number';
+  else if (!MOBILE_REGEX.test(mobile))
+    errors.mobileNumber = 'Enter a valid 10 digit mobile number';
+
+  const emailError = validateEmail(mail);
+  if (emailError) errors.email = emailError;
+
+  if (!password) errors.password = 'Please enter password';
+  else if (!isPasswordStrong(password))
+    errors.password = 'Password does not meet all the requirements below';
+
+  if (!confirmPassword) errors.confirmPassword = 'Please confirm your password';
+  else if (password !== confirmPassword)
+    errors.confirmPassword = 'Passwords do not match';
+
+  return errors;
+};
+
+// Detect "already exists" errors coming from the server
+const isDuplicateError = (error) => {
+  const msg = (error?.message || '').toLowerCase();
+  return (
+    error?.status === 409 ||
+    error?.response?.status === 409 ||
+    /already|exist|duplicate|registered/.test(msg)
+  );
+};
+
+// Small row for the live password checklist
+const Rule = ({ ok, text }) => (
+  <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 2 }}>
+    <Feather
+      name={ok ? 'check-circle' : 'circle'}
+      size={13}
+      color={ok ? '#2E9B3E' : '#999'}
+    />
+    <Text style={{ marginLeft: 6, fontSize: 12, color: ok ? '#2E9B3E' : '#777' }}>
+      {text}
+    </Text>
+  </View>
+);
+
 const RegisterScreen = ({ navigation }) => {
   const { height: screenH } = useWindowDimensions();
   const isCompact = screenH < 760;
@@ -47,6 +176,13 @@ const RegisterScreen = ({ navigation }) => {
 
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  // Field-level errors
+  const [errors, setErrors] = useState({});
+  const clearError = (field) =>
+    setErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev));
+
+  const passwordChecks = getPasswordChecks(password);
 
   // Biometric states
   const [sensorAvailable, setSensorAvailable] = useState(false);
@@ -74,53 +210,35 @@ const RegisterScreen = ({ navigation }) => {
   // REGISTER + BIOMETRIC SETUP
   // ==========================================
   const handleRegister = async () => {
-    if (!userName.trim()) {
-      Alert.alert('Error', 'Please enter your name');
-      return;
-    }
+    if (loading) return; // block double taps
 
-    if (!mobileNumber.trim()) {
-      Alert.alert('Error', 'Please enter mobile number');
-      return;
-    }
+    const formErrors = validateForm({
+      userName,
+      mobileNumber,
+      email,
+      password,
+      confirmPassword,
+    });
 
-    if (mobileNumber.trim().length !== 10) {
-      Alert.alert('Error', 'Please enter a valid 10 digit mobile number');
+    if (Object.keys(formErrors).length > 0) {
+      setErrors(formErrors);
       return;
     }
+    setErrors({});
 
-    if (!email.trim()) {
-      Alert.alert('Error', 'Please enter email');
-      return;
-    }
-
-    if (!password.trim()) {
-      Alert.alert('Error', 'Please enter password');
-      return;
-    }
-
-    if (password.length < 6) {
-      Alert.alert('Error', 'Password must be at least 6 characters');
-      return;
-    }
-
-    if (!confirmPassword.trim()) {
-      Alert.alert('Error', 'Please confirm your password');
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      Alert.alert('Error', 'Password and confirm password do not match');
-      return;
-    }
+    // Only the title and OK button, no long message
+    const showSuccess = () =>
+      Alert.alert('Registration Successful', '', [
+        { text: 'OK', onPress: () => navigation.replace('Login') },
+      ]);
 
     try {
       setLoading(true);
 
       const data = await registerUser(
-        userName,
-        mobileNumber,
-        email,
+        userName.trim(),
+        mobileNumber.trim(),
+        email.trim().toLowerCase(), // A@x.com and a@x.com are the same account
         password
       );
 
@@ -131,48 +249,26 @@ const RegisterScreen = ({ navigation }) => {
           await rnBiometrics.deleteKeys();
           const { publicKey } = await rnBiometrics.createKeys();
           await registerBiometricOnServer(data.customer_id, publicKey);
-
-          Alert.alert(
-            'Registration Successful',
-            'Account created & Biometric login enabled! You can now login with Email/Password or Biometric.',
-            [
-              {
-                text: 'OK',
-                onPress: () => navigation.replace('Login'),
-              },
-            ]
-          );
-          return;
         } catch (bioError) {
+          // Account is already created, only biometric setup failed
           console.log('BIOMETRIC SETUP ERROR:', bioError);
-          Alert.alert(
-            'Account Created',
-            'Account created successfully, but biometric setup could not be completed. You can still login with Email & Password.',
-            [
-              {
-                text: 'OK',
-                onPress: () => navigation.replace('Login'),
-              },
-            ]
-          );
-          return;
         }
       }
 
-      Alert.alert(
-        'Registration Successful',
-        data.message || 'Account created successfully',
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              navigation.replace('Login');
-            },
-          },
-        ]
-      );
+      showSuccess();
     } catch (error) {
       console.log('REGISTER ERROR:', error);
+
+      if (isDuplicateError(error)) {
+        const msg = (error.message || '').toLowerCase();
+        if (msg.includes('mobile') || msg.includes('phone')) {
+          setErrors({ mobileNumber: 'This mobile number is already registered' });
+        } else {
+          setErrors({ email: 'This email is already registered. Try logging in.' });
+        }
+        return;
+      }
+
       Alert.alert(
         'Registration Failed',
         error.message || 'Unable to create account'
@@ -239,23 +335,44 @@ const RegisterScreen = ({ navigation }) => {
 
             {/* User Name */}
             <TextInput
-              style={[styles.input, isCompact && styles.inputCompact]}
+              style={[
+                styles.input,
+                isCompact && styles.inputCompact,
+                errors.userName && styles.inputError,
+              ]}
               value={userName}
-              onChangeText={setUserName}
+              onChangeText={(t) => {
+                setUserName(t);
+                clearError('userName');
+              }}
               placeholder="User Name"
               placeholderTextColor="#555"
               autoCapitalize="words"
             />
+            {!!errors.userName && (
+              <Text style={styles.errorText}>{errors.userName}</Text>
+            )}
 
             {/* Password */}
-            <View style={[styles.passwordContainer, isCompact && styles.inputCompact]}>
+            <View
+              style={[
+                styles.passwordContainer,
+                isCompact && styles.inputCompact,
+                errors.password && styles.inputError,
+              ]}
+            >
               <TextInput
                 style={styles.passwordInput}
                 value={password}
-                onChangeText={setPassword}
+                onChangeText={(t) => {
+                  setPassword(t);
+                  clearError('password');
+                }}
                 placeholder="Password"
                 placeholderTextColor="#777"
                 secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
               />
               <TouchableOpacity
                 onPress={() => setShowPassword(!showPassword)}
@@ -268,16 +385,42 @@ const RegisterScreen = ({ navigation }) => {
                 />
               </TouchableOpacity>
             </View>
+            {!!errors.password && (
+              <Text style={styles.errorText}>{errors.password}</Text>
+            )}
+
+            {/* Live password rules checklist */}
+            {password.length > 0 && (
+              <View style={styles.rulesBox}>
+                <Rule ok={passwordChecks.length} text="At least 8 characters" />
+                <Rule ok={passwordChecks.upper} text="One uppercase letter (A-Z)" />
+                <Rule ok={passwordChecks.lower} text="One lowercase letter (a-z)" />
+                <Rule ok={passwordChecks.number} text="One number (0-9)" />
+                <Rule ok={passwordChecks.special} text="One special character (!@#$%...)" />
+                <Rule ok={passwordChecks.noSpace} text="No spaces" />
+              </View>
+            )}
 
             {/* Confirm Password */}
-            <View style={[styles.passwordContainer, isCompact && styles.inputCompact]}>
+            <View
+              style={[
+                styles.passwordContainer,
+                isCompact && styles.inputCompact,
+                errors.confirmPassword && styles.inputError,
+              ]}
+            >
               <TextInput
                 style={styles.passwordInput}
                 value={confirmPassword}
-                onChangeText={setConfirmPassword}
+                onChangeText={(t) => {
+                  setConfirmPassword(t);
+                  clearError('confirmPassword');
+                }}
                 placeholder="Confirm Password"
                 placeholderTextColor="#777"
                 secureTextEntry={!showConfirmPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
               />
               <TouchableOpacity
                 onPress={() => setShowConfirmPassword(!showConfirmPassword)}
@@ -290,28 +433,60 @@ const RegisterScreen = ({ navigation }) => {
                 />
               </TouchableOpacity>
             </View>
+            {!!errors.confirmPassword && (
+              <Text style={styles.errorText}>{errors.confirmPassword}</Text>
+            )}
 
             {/* Email */}
             <TextInput
-              style={[styles.input, isCompact && styles.inputCompact]}
+              style={[
+                styles.input,
+                isCompact && styles.inputCompact,
+                errors.email && styles.inputError,
+              ]}
               value={email}
-              onChangeText={setEmail}
+              onChangeText={(t) => {
+                setEmail(t);
+                // once an error is showing, re-check live so it clears when fixed
+                if (errors.email) {
+                  const err = validateEmail(t);
+                  setErrors((prev) => ({ ...prev, email: err || undefined }));
+                }
+              }}
+              onBlur={() => {
+                if (email.trim()) {
+                  const err = validateEmail(email);
+                  setErrors((prev) => ({ ...prev, email: err || undefined }));
+                }
+              }}
               placeholder="Email ID"
               placeholderTextColor="#555"
               keyboardType="email-address"
               autoCapitalize="none"
+              autoCorrect={false}
             />
+            {!!errors.email && <Text style={styles.errorText}>{errors.email}</Text>}
 
             {/* Mobile Number */}
             <TextInput
-              style={[styles.input, isCompact && styles.inputCompact]}
+              style={[
+                styles.input,
+                isCompact && styles.inputCompact,
+                errors.mobileNumber && styles.inputError,
+              ]}
               value={mobileNumber}
-              onChangeText={setMobileNumber}
+              onChangeText={(t) => {
+                setMobileNumber(t.replace(/[^0-9]/g, ''));
+                clearError('mobileNumber');
+              }}
               placeholder="Mobile Number"
               placeholderTextColor="#555"
-              keyboardType="phone-pad"
+              keyboardType="number-pad"
               maxLength={10}
             />
+            {!!errors.mobileNumber && (
+              <Text style={styles.errorText}>{errors.mobileNumber}</Text>
+            )}
 
             {/* Enable Biometric Option */}
             {sensorAvailable && (
@@ -483,6 +658,25 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
 
+  inputError: {
+    borderWidth: 1,
+    borderColor: '#D32F2F',
+  },
+
+  errorText: {
+    color: '#D32F2F',
+    fontSize: 12,
+    marginTop: -7,
+    marginBottom: 9,
+    marginLeft: 2,
+  },
+
+  rulesBox: {
+    marginTop: -4,
+    marginBottom: 10,
+    paddingHorizontal: 2,
+  },
+
   passwordContainer: {
     height: 44,
     backgroundColor: '#E9E9E9',
@@ -570,4 +764,4 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
   },
-});        
+});

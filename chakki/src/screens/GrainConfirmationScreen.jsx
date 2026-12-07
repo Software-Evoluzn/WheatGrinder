@@ -1,5 +1,20 @@
-import React, { useState, useCallback } from 'react';
-import { StyleSheet, Text, View, Pressable, BackHandler, ActivityIndicator } from 'react-native';
+import React, {
+  useState,
+  useCallback,
+  useEffect,
+  useRef,
+} from 'react';
+
+import {
+  StyleSheet,
+  Text,
+  View,
+  Pressable,
+  BackHandler,
+  Animated,
+  Easing,
+  Modal,
+} from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import Feather from 'react-native-vector-icons/Feather';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -85,6 +100,37 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
   // true while the app waits for fresh grain/texture values from the machine
   const deviceSyncing = !!route?.params?.deviceSyncing;
 
+  // Machine syncing animation — UI only
+  const syncProgress = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!deviceSyncing) {
+      syncProgress.setValue(0);
+      return;
+    }
+
+    const animation = Animated.loop(
+      Animated.timing(syncProgress, {
+        toValue: 1,
+        duration: 1700,
+        easing: Easing.inOut(Easing.ease),
+        useNativeDriver: true,
+      })
+    );
+
+    animation.start();
+
+    return () => {
+      animation.stop();
+      syncProgress.setValue(0);
+    };
+  }, [deviceSyncing, syncProgress]);
+
+  const syncTranslateX = syncProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-110, 300],
+  });
+
   // Flow rate (only meaningful for the "others" grain). Set via SetFlowRate screen.
   const flowRate = route?.params?.flowRate;
   const showFlowRate = grainId === 'others' && flowRate != null;
@@ -118,42 +164,53 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
   );
 
   const handleStartProcess = async () => {
-    if (sending) return;
-    setSelectedOption('start');
-    setSending(true);
+  if (sending) return;
+  setSelectedOption('start');
+  setSending(true);
 
-    try {
-      const serial = await resolveSerialNumber(route);
-      const res = await sendDeviceCommand(serial, 'startGrinding');
+  try {
+    const serial = await resolveSerialNumber(route);
+    const res = await sendDeviceCommand(serial, 'startGrinding');
 
-      if (!res?.success) {
-        throw new Error(res?.error || 'Could not send start command to machine');
-      }
-
-      // Publish forwardButton via your backend /api/mqtt/publish endpoint
-      // Adjust extraPayload and subTopic if your backend/firmware expects specific fields
-      const forwordRes = await sendDeviceCommand(serial, 'forwordButton', {}, 'control');
-
-      if (!forwordRes?.success) {
-        console.warn('forwordButton MQTT publish failed:', forwordRes?.error);
-      }
-
-      navigation.navigate('MillingControlScreen', {
-        grain: grainId,              // id, used by SetGrindTexture / getGrainConfig
-        grainName,                   // display name
-        texture: textureLabel,       // label string: 'FINE' | 'MEDIUM' | 'COARSE'
-        textureValue: textureLevel,  // numeric level
-        flowRate,                    // numeric flow rate (only set for "others")
-        serialNumber: serial,
-        waitForStart: true,          // machine is already running
-      });
-    } catch (e) {
-      setSelectedOption(null);
-      setErrorMsg(e.message);
-    } finally {
-      setSending(false);
+    if (!res?.success) {
+      throw new Error(res?.error || 'Could not send start command to machine');
     }
-  };
+
+    const forwordRes = await sendDeviceCommand(serial, 'forwordButton', {}, 'control');
+
+    if (!forwordRes?.success) {
+      console.warn('forwordButton MQTT publish failed:', forwordRes?.error);
+    }
+
+    // NEW: is run ka texture save karo, taaki purani value na dikhe
+    await AsyncStorage.setItem(
+      'milling_texture',
+      JSON.stringify({
+        grain: String(grainId),
+        textureValue: textureLevel,
+        texture: textureLabel,
+      })
+    );
+
+    // Beech mein App.jsx ne dusri screen khol di ho to wapas navigate mat karo
+    if (!navigation.isFocused()) return;
+
+    navigation.navigate('MillingControlScreen', {
+      grain: grainId,
+      grainName,
+      texture: textureLabel,
+      textureValue: textureLevel,
+      flowRate,
+      serialNumber: serial,
+      waitForStart: true,
+    });
+  } catch (e) {
+    setSelectedOption(null);
+    setErrorMsg(e.message);
+  } finally {
+    setSending(false);
+  }
+};
 
   const handleSetTexture = async () => {
     if (sending) return;
@@ -167,6 +224,9 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
       if (!res?.success) {
         throw new Error(res?.error || 'Could not send texture command to machine');
       }
+
+      // Beech mein App.jsx ne dusri screen khol di ho to wapas navigate mat karo
+      if (!navigation.isFocused()) return;
 
       navigation.navigate('SetGrindTexture', {
         grain: grainId,
@@ -205,8 +265,8 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
   const pillText = sending
     ? 'COMMUNICATING...'
     : deviceSyncing
-    ? 'SYNCING WITH MACHINE...'
-    : `${isTextureCustomized ? 'Selected Texture' : 'Default Texture'}  •  ${textureLabel} (Level ${textureLevel})` +
+      ? 'SYNCING WITH MACHINE...'
+      : `${isTextureCustomized ? 'Selected Texture' : 'Default Texture'}  •  ${textureLabel} (Level ${textureLevel})` +
       (showFlowRate ? `  •  Flow ${flowRate}%` : '');
 
   return (
@@ -273,17 +333,75 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
 
         <Text style={styles.helperText}>Use back arrow to change selected grain</Text>
 
-        {deviceSyncing && (
-          <View style={styles.syncOverlay}>
-            <View style={styles.syncBackdrop} />
-            <View style={styles.syncCard}>
-              <ActivityIndicator size="large" color={colors.primary} />
-              <Text style={styles.syncText}>Syncing with machine...</Text>
-            </View>
-          </View>
-        )}
-      </View>
+             </View>
 
+      {/* Machine Syncing Popup */}
+      <Modal
+        transparent
+        visible={deviceSyncing}
+        animationType="fade"
+        onRequestClose={handleBack}
+      >
+        <View style={styles.syncOverlay}>
+          <View style={styles.syncCard}>
+
+            {/* Static Machine Communication Icon */}
+            <View style={styles.syncIconContainer}>
+              <Feather
+                name="wifi"
+                size={18}
+                color={colors.primary}
+              />
+
+              <Feather
+                name="cpu"
+                size={30}
+                color={colors.primary}
+              />
+            </View>
+
+            {/* Popup Title */}
+            <Text style={styles.syncTitle}>
+              Please Wait
+            </Text>
+
+            {/* Syncing Message */}
+            <Text style={styles.syncText}>
+              {'Syncing with the machine.\nPlease wait...'}
+            </Text>
+
+            {/* Animated Progress Bar */}
+            <View style={styles.syncProgressTrack}>
+              <Animated.View
+                style={[
+                  styles.syncProgressFill,
+                  {
+                    transform: [
+                      { translateX: syncTranslateX },
+                    ],
+                  },
+                ]}
+              />
+            </View>
+
+            {/* Sync Status */}
+            <View style={styles.syncStatusRow}>
+              <Feather
+                name="refresh-cw"
+                size={12}
+                color={colors.primary}
+              />
+
+              <Text style={styles.syncStatusText}>
+                Synchronizing settings
+              </Text>
+            </View>
+
+          </View>
+        </View>
+      </Modal>
+
+      {/* Existing Error Dialog — Unchanged */}
       <AppDialog
         visible={!!errorMsg}
         onClose={() => setErrorMsg('')}
@@ -293,6 +411,7 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
         confirmLabel="OK"
         onConfirm={() => setErrorMsg('')}
       />
+
     </Screen>
   );
 };
@@ -309,34 +428,108 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
   },
 
-  /* Device sync loader */
+  /* ========================================
+    Machine Syncing Popup Styles
+    ======================================== */
+
   syncOverlay: {
-    ...StyleSheet.absoluteFillObject,
+  flex: 1,
+  backgroundColor: 'rgba(24, 17, 32, 0.48)',
+  justifyContent: 'center',
+  alignItems: 'center',
+  paddingHorizontal: 24,
+},
+
+ 
+
+  syncCard: {
+    width: '100%',
+    maxWidth: 300,
+    backgroundColor: colors.surface,
+    borderRadius: 24,
+    paddingTop: 28,
+    paddingBottom: 24,
+    paddingHorizontal: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 10,
+
+    shadowColor: '#281C35',
+    shadowOffset: {
+      width: 0,
+      height: 10,
+    },
+    shadowOpacity: 0.18,
+    shadowRadius: 20,
+    elevation: 12,
   },
-  syncBackdrop: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: colors.background,
-    opacity: 0.92,
-  },
-  syncCard: {
+
+  /* Machine Icon */
+
+  syncIconContainer: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    backgroundColor: colors.primaryTint,
+    justifyContent: 'center',
     alignItems: 'center',
-    paddingVertical: spacing.xl,
-    paddingHorizontal: spacing.xl,
-    borderRadius: radii.xl,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    ...shadows.card,
+    marginBottom: 20,
+    gap: 2,
   },
-  syncText: {
-    marginTop: spacing.md,
-    fontSize: 14,
-    fontWeight: '700',
+
+  /* Popup Title */
+
+  syncTitle: {
+    fontSize: 22,
+    fontWeight: '800',
     color: colors.textPrimary,
-    letterSpacing: 0.4,
+    textAlign: 'center',
+    letterSpacing: 0.2,
+  },
+
+  /* Popup Message */
+
+  syncText: {
+    marginTop: 12,
+    fontSize: 15,
+    fontWeight: '400',
+    color: colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 23,
+  },
+
+  /* Animated Progress Bar */
+
+  syncProgressTrack: {
+    width: '100%',
+    height: 4,
+    borderRadius: 10,
+    backgroundColor: colors.primaryTint,
+    overflow: 'hidden',
+    marginTop: 25,
+  },
+
+  syncProgressFill: {
+    width: '40%',
+    height: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 10,
+  },
+
+  /* Sync Status */
+
+  syncStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 14,
+  },
+
+  syncStatusText: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: colors.primary,
+    letterSpacing: 0.2,
   },
 
   /* Hero Badge */
