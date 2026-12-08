@@ -20,7 +20,7 @@ import { colors, spacing } from './theme';
 const SOFTEL_LOGO = require('../assets/images/Softel Millet mill logo 2.png');
 const RASOI_LOGO = require('../assets/images/capture12.png');
 
-const AUTO_ADVANCE_MS = 3000;
+const AUTO_ADVANCE_MS = 1000;
 
 const SplashScreen = ({ navigation }) => {
     const hasNavigated = useRef(false);

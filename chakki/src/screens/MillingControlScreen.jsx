@@ -5,6 +5,7 @@ import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import io from 'socket.io-client';
+import { getGrainConfig } from '../services/grainLevels';
 
 import { Screen, MainHeader, IconButton, StatusBadge, AppDialog } from './ui';
 import { colors, spacing, radii, shadows, typography, layout } from './theme';
@@ -25,6 +26,15 @@ const INTERMEDIATE_GRACE_MS = 4000;
 // Route name of GrainConfirmationScreen in your navigator.
 // Change this if you registered it under a different name.
 const GRAIN_CONFIRMATION_ROUTE = 'GrainConfirmationScreen';
+
+const getTextureLabel = (level, cfg) => {
+  const min = cfg?.min ?? 0;
+  const max = cfg?.max ?? 10;
+  const pct = max > min ? (level - min) / (max - min) : 0;
+  if (pct <= 0.3) return 'FINE';
+  if (pct <= 0.7) return 'MEDIUM';
+  return 'COARSE';
+};
 
 /* Brand green used for START + CHANGE TEXTURE */
 const GREEN = '#7DC24D';
@@ -286,7 +296,9 @@ const resolveSerialNumber = async (route) => {
 
 const MillingControlScreen = ({ navigation, route }) => {
   const serialNumber = route?.params?.serialNumber;
-  const grainId = String(route?.params?.grain || 'wheat');
+  const grainId = String(route?.params?.grain);
+  const grainIdRef = useRef(grainId);
+  grainIdRef.current = grainId;
   const selectedGrain = String(route?.params?.grainName || grainId);
 
   // Texture saved by SetGrindTexture / GrainConfirmationScreen.
@@ -479,6 +491,23 @@ const MillingControlScreen = ({ navigation, route }) => {
 
     socket.on('connect_error', (e) => {
       console.log('Socket error:', e.message);
+    });
+
+    socket.on('grain_code_update', (data) => {
+      const sn = serialRef.current?.toLowerCase();
+      if (!sn || data?.serial_number?.toLowerCase() !== sn) return;
+      if (data.grain !== grainIdRef.current) return;
+
+      if (data.texture != null) {
+        const next = {
+          grain: data.grain,
+          textureValue: data.texture,
+          texture: getTextureLabel(data.texture, getGrainConfig(data.grain)),
+        };
+        setSavedTexture(next);
+        AsyncStorage.setItem('milling_texture', JSON.stringify(next)).catch(() => { });
+      }
+      if (data.flow != null) navigation.setParams({ flowRate: data.flow });
     });
 
     const finalizeStart = () => {

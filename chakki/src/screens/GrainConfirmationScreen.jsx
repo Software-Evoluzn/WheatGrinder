@@ -15,6 +15,8 @@ import {
   Easing,
   Modal,
 } from 'react-native';
+import io from 'socket.io-client';
+import IPCONFIG from '../services/ip.json';
 import { useFocusEffect } from '@react-navigation/native';
 import Feather from 'react-native-vector-icons/Feather';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -139,6 +141,41 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+
+  // Machine se live texture / flow
+  useFocusEffect(
+    useCallback(() => {
+      let socket = null;
+      let active = true;
+
+      resolveSerialNumber(route)
+        .then((sn) => {
+          if (!active) return;
+          socket = io(IPCONFIG.BASE_URL, { transports: ['websocket'] });
+
+          socket.on('grain_code_update', (data) => {
+            if (data?.serial_number?.toLowerCase() !== sn.toLowerCase()) return;
+            if (data.grain !== grainId) return;
+
+            const next = {};
+            if (data.texture != null) {
+              next.texture = data.texture;
+              next.isTextureCustomized = data.texture !== grainConfig?.default;
+            }
+            if (data.flow != null) next.flowRate = data.flow;
+            navigation.setParams(next);
+          });
+        })
+        .catch((e) => console.log('Live grain sync failed:', e.message));
+
+      return () => {
+        active = false;
+        socket?.disconnect();
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [grainId, serialNumber, navigation])
+  );
+
   // Always navigate directly to SelectGrain screen
   const handleBack = useCallback(() => {
     navigation.navigate('SelectGrain', { serialNumber });
@@ -164,53 +201,53 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
   );
 
   const handleStartProcess = async () => {
-  if (sending) return;
-  setSelectedOption('start');
-  setSending(true);
+    if (sending) return;
+    setSelectedOption('start');
+    setSending(true);
 
-  try {
-    const serial = await resolveSerialNumber(route);
-    const res = await sendDeviceCommand(serial, 'startGrinding');
+    try {
+      const serial = await resolveSerialNumber(route);
+      const res = await sendDeviceCommand(serial, 'startGrinding');
 
-    if (!res?.success) {
-      throw new Error(res?.error || 'Could not send start command to machine');
-    }
+      if (!res?.success) {
+        throw new Error(res?.error || 'Could not send start command to machine');
+      }
 
-    const forwordRes = await sendDeviceCommand(serial, 'forwordButton', {}, 'control');
+      const forwordRes = await sendDeviceCommand(serial, 'forwordButton', {}, 'control');
 
-    if (!forwordRes?.success) {
-      console.warn('forwordButton MQTT publish failed:', forwordRes?.error);
-    }
+      if (!forwordRes?.success) {
+        console.warn('forwordButton MQTT publish failed:', forwordRes?.error);
+      }
 
-    // NEW: is run ka texture save karo, taaki purani value na dikhe
-    await AsyncStorage.setItem(
-      'milling_texture',
-      JSON.stringify({
-        grain: String(grainId),
-        textureValue: textureLevel,
+      // NEW: is run ka texture save karo, taaki purani value na dikhe
+      await AsyncStorage.setItem(
+        'milling_texture',
+        JSON.stringify({
+          grain: String(grainId),
+          textureValue: textureLevel,
+          texture: textureLabel,
+        })
+      );
+
+      // Beech mein App.jsx ne dusri screen khol di ho to wapas navigate mat karo
+      if (!navigation.isFocused()) return;
+
+      navigation.navigate('MillingControlScreen', {
+        grain: grainId,
+        grainName,
         texture: textureLabel,
-      })
-    );
-
-    // Beech mein App.jsx ne dusri screen khol di ho to wapas navigate mat karo
-    if (!navigation.isFocused()) return;
-
-    navigation.navigate('MillingControlScreen', {
-      grain: grainId,
-      grainName,
-      texture: textureLabel,
-      textureValue: textureLevel,
-      flowRate,
-      serialNumber: serial,
-      waitForStart: true,
-    });
-  } catch (e) {
-    setSelectedOption(null);
-    setErrorMsg(e.message);
-  } finally {
-    setSending(false);
-  }
-};
+        textureValue: textureLevel,
+        flowRate,
+        serialNumber: serial,
+        waitForStart: true,
+      });
+    } catch (e) {
+      setSelectedOption(null);
+      setErrorMsg(e.message);
+    } finally {
+      setSending(false);
+    }
+  };
 
   const handleSetTexture = async () => {
     if (sending) return;
@@ -333,7 +370,7 @@ const GrainConfirmationScreen = ({ navigation, route }) => {
 
         <Text style={styles.helperText}>Use back arrow to change selected grain</Text>
 
-             </View>
+      </View>
 
       {/* Machine Syncing Popup */}
       <Modal
@@ -433,14 +470,14 @@ const styles = StyleSheet.create({
     ======================================== */
 
   syncOverlay: {
-  flex: 1,
-  backgroundColor: 'rgba(24, 17, 32, 0.48)',
-  justifyContent: 'center',
-  alignItems: 'center',
-  paddingHorizontal: 24,
-},
+    flex: 1,
+    backgroundColor: 'rgba(24, 17, 32, 0.48)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+  },
 
- 
+
 
   syncCard: {
     width: '100%',

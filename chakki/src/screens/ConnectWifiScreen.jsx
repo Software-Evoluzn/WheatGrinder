@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -41,7 +41,7 @@ const FLOW_STAGE = {
   ASK_REGISTER: 'ask_register',       // 0. Ask user if they want to register a new device
   ENTER_ID: 'enter_id',               // 1. User enters Device ID
   CONNECTING_AP: 'connecting_ap',     // 2. Searching & connecting to softelApXXXXXX
-  SELECT_NETWORK: 'select_network',   // 3. Scanning & showing Wi-Fi list + password
+  SELECT_NETWORK: 'select_network',   // 3. Scanning & showing 2.4 GHz Wi-Fi list + password
   PROVISIONING: 'provisioning',       // 4. Sending Wi-Fi creds & verifying ESP AP drop
   WAITING_PHONE_NET: 'waiting_net',   // 5. Device connected; waiting for phone to regain any Wi-Fi
 };
@@ -59,6 +59,14 @@ const formatDeviceApSsid = (rawId) => {
     return trimmed.replace(/^softel/i, 'softelAp');
   }
   return `softelAp${trimmed}`;
+};
+
+/**
+ * Returns true if frequency (in MHz) is in the 2.4 GHz Wi-Fi band (2400 - 2499 MHz).
+ */
+const is24GhzFrequency = (freq) => {
+  const numericFreq = Number(freq);
+  return Number.isFinite(numericFreq) && numericFreq >= 2400 && numericFreq < 2500;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -153,6 +161,7 @@ const ConnectWifiScreen = ({ route, navigation }) => {
   const phoneWifiTimer = useRef(null);
   const elapsedRef = useRef(0);
   const unreachableStreak = useRef(0);
+  const autoScannedForApRef = useRef('');
 
   const stopAllTimers = () => {
     if (pollTimer.current) {
@@ -184,18 +193,74 @@ const ConnectWifiScreen = ({ route, navigation }) => {
   /* -------------------- Permissions Helper -------------------- */
   const requestLocationPermission = async () => {
     if (Platform.OS === 'android') {
-      const granted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-        {
-          title: 'Location Permission Required',
-          message: 'Location access is required to scan and connect to your device Wi-Fi.',
-          buttonPositive: 'Allow',
-        }
-      );
-      return granted === PermissionsAndroid.RESULTS.GRANTED;
+      const permissionsToRequest = [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION];
+
+      if (Platform.Version >= 33 && PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES) {
+        permissionsToRequest.push(PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES);
+      }
+
+      const results = await PermissionsAndroid.requestMultiple(permissionsToRequest);
+      return results[PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION] === PermissionsAndroid.RESULTS.GRANTED;
     }
     return true;
   };
+
+  /* -------------------- Helper: Filter (2.4 GHz Only) & Scan Wi-Fi -------------------- */
+  const filterNearbyNetworks = useCallback((networks, currentApSsid) => {
+    const uniqueMap = new Map();
+    (networks || []).forEach((net) => {
+      if (
+        net.SSID &&
+        is24GhzFrequency(net.frequency) &&
+        net.SSID.toLowerCase() !== (currentApSsid || '').toLowerCase() &&
+        !net.SSID.toLowerCase().startsWith('softelap') &&
+        !uniqueMap.has(net.SSID)
+      ) {
+        uniqueMap.set(net.SSID, net);
+      }
+    });
+    return Array.from(uniqueMap.values());
+  }, []);
+
+  const fetchFreshWifiNetworks = useCallback(async ({ forceRescan = true } = {}) => {
+    if (forceRescan && typeof WifiManager.reScanAndLoadWifiList === 'function') {
+      try {
+        return await WifiManager.reScanAndLoadWifiList();
+      } catch (rescanErr) {
+        console.log('[Wi-Fi Rescan fallback to cache]:', rescanErr);
+      }
+    }
+    return await WifiManager.loadWifiList();
+  }, []);
+
+  const scanAvailableWifiNetworks = useCallback(
+    async (overrideApSsid, { showErrorAlert = true } = {}) => {
+      setIsScanning(true);
+      try {
+        const networks = await fetchFreshWifiNetworks({ forceRescan: true });
+        setWifiList(filterNearbyNetworks(networks, overrideApSsid || targetApSsid));
+      } catch (err) {
+        console.log('[Wi-Fi Scan Error]:', err);
+        if (showErrorAlert) {
+          Alert.alert('Scan Error', 'Unable to fetch Wi-Fi list. Tap refresh to try again.');
+        }
+      } finally {
+        setIsScanning(false);
+      }
+    },
+    [fetchFreshWifiNetworks, filterNearbyNetworks, targetApSsid]
+  );
+
+  useEffect(() => {
+    if (stage === FLOW_STAGE.SELECT_NETWORK && targetApSsid) {
+      if (autoScannedForApRef.current !== targetApSsid) {
+        autoScannedForApRef.current = targetApSsid;
+        scanAvailableWifiNetworks(targetApSsid, { showErrorAlert: false });
+      }
+    } else if (stage === FLOW_STAGE.ASK_REGISTER || stage === FLOW_STAGE.ENTER_ID) {
+      autoScannedForApRef.current = '';
+    }
+  }, [stage, targetApSsid, scanAvailableWifiNetworks]);
 
   /* -------------------- Step 1: Device ID Focus & Input -------------------- */
   const handleDeviceInputFocus = () => {
@@ -231,13 +296,14 @@ const ConnectWifiScreen = ({ route, navigation }) => {
       return;
     }
 
+    autoScannedForApRef.current = '';
     setTargetApSsid(apName);
     setErrorMessage('');
     setStage(FLOW_STAGE.CONNECTING_AP);
-    setStatusMessage(`Searching for ${apName}...`);
+    setStatusMessage(`Scanning for ${apName}...`);
 
     try {
-      const scannedNetworks = await WifiManager.loadWifiList();
+      const scannedNetworks = await fetchFreshWifiNetworks({ forceRescan: true });
       const matchedAp = (scannedNetworks || []).find(
         (net) => net.SSID && net.SSID.toLowerCase() === apName.toLowerCase()
       );
@@ -258,15 +324,16 @@ const ConnectWifiScreen = ({ route, navigation }) => {
         // Non-fatal on some OS versions
       }
 
-      setStatusMessage(`Connected to ${exactSsidToConnect}. Loading Wi-Fi list...`);
+      setStatusMessage(`Connected to ${exactSsidToConnect}. Scanning 2.4 GHz Wi-Fi networks...`);
 
-      const filteredList = filterNearbyNetworks(scannedNetworks, exactSsidToConnect);
-      if (filteredList.length > 0) {
-        setWifiList(filteredList);
-      } else {
-        await scanAvailableWifiNetworks(exactSsidToConnect);
-      }
+      const postConnectNetworks = await fetchFreshWifiNetworks({ forceRescan: true });
+      const filteredList = filterNearbyNetworks(
+        postConnectNetworks?.length ? postConnectNetworks : scannedNetworks,
+        exactSsidToConnect
+      );
+      setWifiList(filteredList);
 
+      autoScannedForApRef.current = exactSsidToConnect;
       setStage(FLOW_STAGE.SELECT_NETWORK);
     } catch (err) {
       console.log('[AP Connect Error]:', err);
@@ -274,35 +341,6 @@ const ConnectWifiScreen = ({ route, navigation }) => {
       setErrorMessage(
         `Could not find or connect to "${apName}". Make sure power supply is ON and the device is nearby.`
       );
-    }
-  };
-
-  /* -------------------- Helper: Filter & Scan Nearby Wi-Fi -------------------- */
-  const filterNearbyNetworks = (networks, currentApSsid) => {
-    const uniqueMap = new Map();
-    (networks || []).forEach((net) => {
-      if (
-        net.SSID &&
-        net.SSID.toLowerCase() !== (currentApSsid || '').toLowerCase() &&
-        !net.SSID.toLowerCase().startsWith('softelap') &&
-        !uniqueMap.has(net.SSID)
-      ) {
-        uniqueMap.set(net.SSID, net);
-      }
-    });
-    return Array.from(uniqueMap.values());
-  };
-
-  const scanAvailableWifiNetworks = async (overrideApSsid) => {
-    setIsScanning(true);
-    try {
-      const networks = await WifiManager.loadWifiList();
-      setWifiList(filterNearbyNetworks(networks, overrideApSsid || targetApSsid));
-    } catch (err) {
-      console.log('[Wi-Fi Scan Error]:', err);
-      Alert.alert('Scan Error', 'Unable to fetch Wi-Fi list. Tap refresh to try again.');
-    } finally {
-      setIsScanning(false);
     }
   };
 
@@ -322,7 +360,7 @@ const ConnectWifiScreen = ({ route, navigation }) => {
 
   const handleProvisionDeviceWifi = async () => {
     if (!selectedNetwork?.SSID) {
-      Alert.alert('Select Network', 'Please select a Wi-Fi network from the list.');
+      Alert.alert('Select Network', 'Please select a 2.4 GHz Wi-Fi network from the list.');
       return;
     }
     if (password.length < 8) {
@@ -462,7 +500,7 @@ const ConnectWifiScreen = ({ route, navigation }) => {
                 Do you want to register a new device?
               </Text>
               <Text style={styles.promptSubtitle}>
-                Select Yes to configure a new machine and connect it to your Wi-Fi network, or continue directly to the home screen.
+                Select Yes to configure a new machine and connect it to your 2.4 GHz Wi-Fi network, or continue directly to the home screen.
               </Text>
 
               <View style={styles.promptActions}>
@@ -491,7 +529,7 @@ const ConnectWifiScreen = ({ route, navigation }) => {
               <Eyebrow>Step 1 of 3</Eyebrow>
               <Text style={styles.title}>Connect your machine to Wi-Fi</Text>
               <Text style={styles.message}>
-                Power on your machine, enter its Device ID, and tap Search to connect and select your Wi-Fi network.
+                Power on your machine, enter its Device ID, and tap Search to connect and select a 2.4 GHz Wi-Fi network.
               </Text>
             </View>
           )}
@@ -545,7 +583,7 @@ const ConnectWifiScreen = ({ route, navigation }) => {
           {stage === FLOW_STAGE.SELECT_NETWORK && (
             <View style={styles.stateCard}>
               <View style={styles.stateRow}>
-                <Text style={styles.stateLabel}>Select Wi-Fi Network</Text>
+                <Text style={styles.stateLabel}>Select 2.4 GHz Wi-Fi</Text>
                 <TouchableOpacity
                   onPress={() => scanAvailableWifiNetworks()}
                   disabled={isScanning}
@@ -557,18 +595,23 @@ const ConnectWifiScreen = ({ route, navigation }) => {
               </View>
 
               <Text style={styles.connectedApNote}>
-                Connected to {targetApSsid}
+                Connected to {targetApSsid} • Showing 2.4 GHz networks only
               </Text>
 
               <View style={styles.wifiListContainer}>
-                {wifiList.length === 0 && !isScanning ? (
-                  <Text style={styles.emptyListText}>No Wi-Fi networks found. Tap Refresh.</Text>
+                {isScanning && wifiList.length === 0 ? (
+                  <View style={styles.emptyListLoader}>
+                    <ActivityIndicator size="small" color={colors.primary} />
+                    <Text style={styles.emptyListText}>Scanning 2.4 GHz networks...</Text>
+                  </View>
+                ) : wifiList.length === 0 ? (
+                  <Text style={styles.emptyListText}>No 2.4 GHz Wi-Fi networks found. Tap Refresh.</Text>
                 ) : (
                   wifiList.map((item) => {
                     const isSelected = selectedNetwork?.SSID === item.SSID;
                     return (
                       <TouchableOpacity
-                        key={item.BSSID || item.SSID}
+                        key={`${item.BSSID || item.SSID}-${item.frequency}`}
                         onPress={() => {
                           setSelectedNetwork(item);
                           setErrorMessage('');
@@ -587,6 +630,7 @@ const ConnectWifiScreen = ({ route, navigation }) => {
                           >
                             {item.SSID}
                           </Text>
+                          <Text style={styles.freqBadgeText}>2.4 GHz</Text>
                         </View>
                         {isSelected && (
                           <Feather name="check-circle" size={16} color={colors.primary} />
@@ -906,6 +950,18 @@ const styles = StyleSheet.create({
   wifiSsidTextSelected: {
     fontWeight: '700',
     color: colors.primary,
+  },
+  freqBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  emptyListLoader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    padding: spacing.lg,
   },
   emptyListText: {
     padding: spacing.lg,

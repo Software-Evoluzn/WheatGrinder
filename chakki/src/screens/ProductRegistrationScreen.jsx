@@ -15,7 +15,7 @@ import {
   Linking,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import DateTimePicker from '@react-native-community/datetimepicker';
+//import DateTimePicker from '@react-native-community/datetimepicker';
 import { Camera } from 'react-native-camera-kit';
 import Feather from 'react-native-vector-icons/Feather';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -217,8 +217,8 @@ const ProductRegistrationScreen = ({ navigation, route }) => {
   // REGISTER
   const [customerId, setCustomerId] = useState(null);
   const [invoiceFile, setInvoiceFile] = useState(null);
-  const [purchaseDate, setPurchaseDate] = useState(new Date());
-  const [showDatePicker, setShowDatePicker] = useState(false);
+  // const [purchaseDate, setPurchaseDate] = useState(new Date());
+  // const [showDatePicker, setShowDatePicker] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
 
   // INVOICE CAMERA
@@ -416,7 +416,7 @@ const ProductRegistrationScreen = ({ navigation, route }) => {
         await WifiManager.forceWifiUsageWithOptions(true, {
           noResetOnDisconnect: false,
         });
-      } catch (e) {}
+      } catch (e) { }
 
       setStatusMessage(`Connected to ${exactSsid}. Loading Wi-Fi list...`);
 
@@ -620,7 +620,7 @@ const ProductRegistrationScreen = ({ navigation, route }) => {
       await WifiManager.forceWifiUsageWithOptions(false, {
         noResetOnDisconnect: false,
       });
-    } catch (e) {}
+    } catch (e) { }
 
     phoneWifiTimer.current = setInterval(async () => {
       try {
@@ -846,7 +846,7 @@ const ProductRegistrationScreen = ({ navigation, route }) => {
       formData.append('product_name', productName.trim());
       formData.append('serial_number', serialNo.trim());
       formData.append('mac_id', macId.trim());
-      formData.append('purchase_date', formatDateForAPI(purchaseDate));
+      formData.append('purchase_date', formatDateForAPI(new Date()));
 
       formData.append('invoice', {
         uri: invoiceFile.uri,
@@ -1262,34 +1262,11 @@ const ProductRegistrationScreen = ({ navigation, route }) => {
       <View style={styles.inputGroup}>
         <Text style={styles.inputLabel}>Date of Purchase</Text>
 
-        <TouchableOpacity
-          style={styles.inputWrapper}
-          activeOpacity={0.7}
-          onPress={() => setShowDatePicker(true)}
-        >
-          <Text style={styles.valueText}>
-            {formatDate(purchaseDate)}
-          </Text>
-
-          <Feather name="calendar" size={18} color={PURPLE} />
-        </TouchableOpacity>
+        <View style={styles.inputWrapper}>
+          <Text style={styles.valueText}>{formatDate(new Date())}</Text>
+          <Feather name="lock" size={16} color="#94A3B8" />
+        </View>
       </View>
-
-      {showDatePicker && (
-        <DateTimePicker
-          value={purchaseDate}
-          mode="date"
-          display="default"
-          maximumDate={new Date()}
-          onChange={(event, selectedDate) => {
-            setShowDatePicker(false);
-
-            if (selectedDate) {
-              setPurchaseDate(selectedDate);
-            }
-          }}
-        />
-      )}
 
       {/* INVOICE SECTION */}
 

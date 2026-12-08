@@ -59,6 +59,10 @@ GRAIN_CODE_MAP = {
     8: "masala",
     9: "fada",
 }
+FLOW_GROUP = None
+
+# pause ke baad heartbeat ka texture/flow ignore karna hai
+texture_locked_devices = set()
 
 PAUSE_FLAG_TTL = 60
 CLEANING_FLAG_TTL = 60
@@ -262,19 +266,39 @@ def on_message(client, userdata, msg):
             and prev_pending["action"] == "START"
             and (time.time() - prev_pending["timestamp"]) < MILLING_PENDING_TTL
         )
+        if is_pause_click or is_pause_wait or is_pause_screen:
+            texture_locked_devices.add(sn_lower)
+        elif (
+            is_start_click
+            or is_start_screen
+            or is_grain_selection
+            or "texture button click" in payload_lower
+        ):
+            texture_locked_devices.discard(sn_lower)
 
         # Periodic status e.g. "1.0.0:7:0:0:2"
         #   1st number after version = texture level, last number = grain code
         grain_code = None
         grain_texture = None
+        grain_flow = None
         hb = re.match(
-            r"^\s*\d+(?:\.\d+)*:(\d+):\d+:\d+:(\d+)\s*$", message_text
+            r"^\s*\d+(?:\.\d+)*:(\d+):(\d+):(\d+):(\d+)\s*$", message_text
         )
         if hb:
-            code = int(hb.group(2))
+            code = int(hb.group(4))
             if code in GRAIN_CODE_MAP:
                 grain_code = code
                 grain_texture = int(hb.group(1))
+                # flow sirf "others" grain ke liye
+                if FLOW_GROUP and GRAIN_CODE_MAP[code] == "others":
+                    grain_flow = int(hb.group(FLOW_GROUP))
+
+                # lock hai to pause se pehle wali value hi bhejo
+        if grain_code is not None and sn_lower in texture_locked_devices:
+            prev = device_grain_codes.get(sn_lower)
+            same_grain = prev is not None and prev["code"] == grain_code
+            grain_texture = prev["texture"] if same_grain else None
+            grain_flow = prev.get("flow") if same_grain else None
 
         if is_pause_screen:
             status = "pause_screen"
@@ -347,6 +371,7 @@ def on_message(client, userdata, msg):
                 "code": grain_code,
                 "grain": GRAIN_CODE_MAP[grain_code],
                 "texture": grain_texture,
+                "flow": grain_flow,
                 "timestamp": time.time(),
             }
 
@@ -467,6 +492,7 @@ def on_message(client, userdata, msg):
                     "serial_number": device_id,
                     "grain_code": grain_code,
                     "grain": grain_id,
+                    "flow": grain_flow,
                     "texture": grain_texture,
                 },
             )

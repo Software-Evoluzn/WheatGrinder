@@ -31,6 +31,32 @@ const RASOI_LOGO = require('../assets/images/capture12.png');
 
 const rnBiometrics = new ReactNativeBiometrics();
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MIN_PASSWORD_LENGTH = 8;
+
+const validateCredentials = (rawEmail, rawPassword) => {
+  const errors = {};
+  const trimmedEmail = rawEmail.trim().toLowerCase();
+
+  if (!trimmedEmail) {
+    errors.email = 'Email is required.';
+  } else if (!EMAIL_REGEX.test(trimmedEmail)) {
+    errors.email = 'Enter a valid email address.';
+  }
+
+  if (!rawPassword) {
+    errors.password = 'Password is required.';
+  } else if (rawPassword.length < MIN_PASSWORD_LENGTH) {
+    errors.password = `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
+  }
+
+  return {
+    isValid: Object.keys(errors).length === 0,
+    errors,
+    normalizedEmail: trimmedEmail,
+  };
+};
+
 const LoginScreen = ({ navigation }) => {
   const { height: screenH } = useWindowDimensions();
   const isCompact = screenH < 760;
@@ -41,6 +67,7 @@ const LoginScreen = ({ navigation }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [errors, setErrors] = useState({});
 
   // Auto Login checkbox
   const [autoLogin, setAutoLogin] = useState(false);
@@ -68,8 +95,24 @@ const LoginScreen = ({ navigation }) => {
     }
   };
 
+  const handleEmailChange = (text) => {
+    setEmail(text);
+    if (errors.email) {
+      setErrors((prev) => ({ ...prev, email: undefined }));
+    }
+  };
+
+  const handlePasswordChange = (text) => {
+    setPassword(text);
+    if (errors.password) {
+      setErrors((prev) => ({ ...prev, password: undefined }));
+    }
+  };
+
   // Biometric Login Handler
   const handleBiometricLogin = async () => {
+    if (loading) return;
+
     if (!savedBioCustomerId) {
       Alert.alert(
         'Biometric Not Enabled',
@@ -119,20 +162,22 @@ const LoginScreen = ({ navigation }) => {
 
   // Email & Password Login Handler
   const handleLogin = async () => {
-    if (!email.trim()) {
-      Alert.alert('Error', 'Please enter email');
+    if (loading) return;
+
+    const { isValid, errors: validationErrors, normalizedEmail } =
+      validateCredentials(email, password);
+
+    if (!isValid) {
+      setErrors(validationErrors);
       return;
     }
 
-    if (!password.trim()) {
-      Alert.alert('Error', 'Please enter password');
-      return;
-    }
+    setErrors({});
 
     try {
       setLoading(true);
 
-      const data = await loginUser(email, password);
+      const data = await loginUser(normalizedEmail, password);
 
       if (data.customer_id) {
         await AsyncStorage.setItem('customer_id', String(data.customer_id));
@@ -204,32 +249,48 @@ const LoginScreen = ({ navigation }) => {
               </Text>
 
               <TextInput
-                style={[styles.input, isCompact && styles.inputCompact]}
+                style={[
+                  styles.input,
+                  isCompact && styles.inputCompact,
+                  errors.email && styles.inputError,
+                ]}
                 value={email}
-                onChangeText={setEmail}
+                onChangeText={handleEmailChange}
                 placeholder="Email"
                 placeholderTextColor="#555"
                 keyboardType="email-address"
                 autoCapitalize="none"
+                autoCorrect={false}
+                textContentType="emailAddress"
+                autoComplete="email"
               />
+              {errors.email ? (
+                <Text style={styles.errorText}>{errors.email}</Text>
+              ) : null}
 
               <View
                 style={[
                   styles.passwordContainer,
                   isCompact && styles.inputCompact,
+                  errors.password && styles.inputError,
                 ]}
               >
                 <TextInput
                   style={styles.passwordInput}
                   value={password}
-                  onChangeText={setPassword}
+                  onChangeText={handlePasswordChange}
                   placeholder="Password"
                   placeholderTextColor="#777"
                   secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  textContentType="password"
+                  autoComplete="password"
                 />
 
                 <TouchableOpacity
                   onPress={() => setShowPassword(!showPassword)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
                   <Feather
                     name={showPassword ? 'eye-off' : 'eye'}
@@ -238,6 +299,9 @@ const LoginScreen = ({ navigation }) => {
                   />
                 </TouchableOpacity>
               </View>
+              {errors.password ? (
+                <Text style={styles.errorText}>{errors.password}</Text>
+              ) : null}
 
               {/* Auto Login and Forgot Password */}
               <View
@@ -272,6 +336,7 @@ const LoginScreen = ({ navigation }) => {
                 style={[
                   styles.loginButton,
                   isCompact && styles.loginButtonCompact,
+                  loading && styles.buttonDisabled,
                 ]}
                 onPress={handleLogin}
                 disabled={loading}
@@ -300,6 +365,7 @@ const LoginScreen = ({ navigation }) => {
                     style={[
                       styles.biometricFullButton,
                       isCompact && styles.biometricButtonCompact,
+                      loading && styles.buttonDisabled,
                     ]}
                     onPress={handleBiometricLogin}
                     disabled={loading}
@@ -466,6 +532,8 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#222222',
     marginBottom: 10,
+    borderWidth: 1,
+    borderColor: 'transparent',
   },
 
   inputCompact: {
@@ -481,6 +549,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 14,
     marginBottom: 11,
+    borderWidth: 1,
+    borderColor: 'transparent',
   },
 
   passwordInput: {
@@ -488,6 +558,19 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#222222',
     paddingVertical: 0,
+  },
+
+  inputError: {
+    borderColor: '#C62828',
+    backgroundColor: '#FFF5F5',
+    marginBottom: 4,
+  },
+
+  errorText: {
+    color: '#C62828',
+    fontSize: 12,
+    marginBottom: 8,
+    paddingLeft: 2,
   },
 
   optionsRow: {
@@ -529,6 +612,10 @@ const styles = StyleSheet.create({
 
   loginButtonCompact: {
     height: 40,
+  },
+
+  buttonDisabled: {
+    opacity: 0.65,
   },
 
   // Updated Login button text
